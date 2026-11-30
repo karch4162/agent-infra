@@ -418,21 +418,24 @@ class Sweep(unittest.TestCase):
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
-        self.rm, self.fail = [], {}   # slug -> (exit, stdout) for `orca worktree rm`
+        self.rm, self.fail = [], {}   # identity -> (exit, stdout) for `orca worktree rm`
+        self.ps = [wt("r1", "abc-1"), wt("r1", "abc-2"), wt("r1", "abc-9")]
+        self.ps_out = None            # raw `orca worktree ps` stdout override
         for target in (mock.patch.object(cl, "log", lambda *a: None),
                        mock.patch.object(cl, "track", lambda *a, **k: None),
+                       mock.patch.object(cl, "REPO", "r1"),
                        mock.patch.object(cl, "STATE", str(self.tmp / "state.json")),
+                       mock.patch.object(cl, "LOCK", str(self.tmp / "state.json.lock")),
                        mock.patch.object(cl.subprocess, "run", self.fake_run)):
             target.start(); self.addCleanup(target.stop)
 
     def fake_run(self, args, **_):
-        if args[:3] == ["orca", "worktree", "ps"]:   # Orca still calls every PR open
-            out = {"result": {"worktrees": [{"displayName": s, "linkedPR": {"state": "open"}} for s in ("abc-1", "abc-2")]}}
-            return types.SimpleNamespace(returncode=0, stdout=json.dumps(out), stderr="")
+        if args[:3] == ("orca", "worktree", "ps"):   # sh() passes a tuple; Orca still calls every PR open
+            out = self.ps_out if self.ps_out is not None else "noise\n" + json.dumps({"result": {"worktrees": self.ps}})
+            return types.SimpleNamespace(returncode=0, stdout=out, stderr="")
         if args[:3] == ["orca", "worktree", "rm"]:
-            slug = args[4].split(":", 1)[1]
             self.rm.append(args)
-            rc, out = self.fail.get(slug, (0, '{"ok": true}'))
+            rc, out = self.fail.get(args[4], (0, '{"ok": true}'))
             return types.SimpleNamespace(returncode=rc, stdout=out, stderr="")
         raise AssertionError(f"unexpected command {args}")
 
@@ -448,36 +451,55 @@ class Sweep(unittest.TestCase):
              "pr": pr, "reason": "" if status != "held" else "HOLD: TIER risk", "rebased": False}
         v.update(kw); return v
 
-    def test_merged_worktree_is_removed_by_slug_although_orca_says_open(self):
+    def removed(self):
+        return [a[4] for a in self.rm]
+
+    def test_merged_worktree_is_removed_by_identity_although_orca_says_open(self):
         issues, out = self.finish({"ABC-1": self.entry(1, "merged", 11)})
-        self.assertEqual(self.rm, [["orca", "worktree", "rm", "--worktree", "name:abc-1", "--force",
+        self.assertEqual(self.rm, [["orca", "worktree", "rm", "--worktree", "identity:r1-abc-1", "--force",
                                     "--delete-branch", "--json"]])
         self.assertTrue(issues["ABC-1"]["swept"])
         self.assertIn("WAVE run_1: merged 1 (ABC-1 #11)", out)
         self.assertIn("walk: skipped (no .claude/wave/walk.sh)", out)   # no walk.sh: still swept
         self.assertNotIn("NOT SWEPT", out)
+        self.assertFalse(os.path.exists(cl.LOCK))
+
+    def test_another_repos_worktree_with_the_same_name_is_never_touched(self):
+        self.ps = [wt("other", "abc-1"), wt("r1", "abc-1", main=True)]
+        issues, out = self.finish({"ABC-1": self.entry(1, "merged", 11)})
+        self.assertEqual(self.rm, [])
+        self.assertTrue(issues["ABC-1"]["swept"])   # none of this repo's: already gone
+
+    def test_worktree_linked_to_another_pr_is_kept_and_named(self):
+        self.ps = [wt("r1", "abc-1", pr=99)]
+        issues, out = self.finish({"ABC-1": self.entry(1, "merged", 11)})
+        self.assertEqual(self.rm, [])
+        self.assertIn("NOT SWEPT 1: ABC-1 (worktree is linked to PR #99, not #11)", out)
+
+    def test_unreadable_ps_sweeps_nothing_and_says_so(self):
+        for raw in ("", "orca: not running"):
+            with self.subTest(raw=raw):
+                self.rm, self.ps_out = [], raw
+                issues, out = self.finish({"ABC-1": self.entry(1, "merged", 11)})
+                self.assertEqual(self.rm, [])
+                self.assertNotIn("swept", issues["ABC-1"])
+                self.assertIn("NOT SWEPT 1: ABC-1 (orca worktree ps unreadable", out)
 
     def test_failed_removal_is_named_in_the_wave_line_and_retried_on_resume(self):
-        self.fail["abc-1"] = (1, 'crashpad noise\n{"ok": false, "error": {"code": "worktree_busy"}}')
+        self.fail["identity:r1-abc-1"] = (1, 'crashpad noise\n{"ok": false, "error": {"code": "worktree_busy"}}')
         issues, out = self.finish({"ABC-1": self.entry(1, "merged", 11)})
         self.assertIn("NOT SWEPT 1: ABC-1 (worktree_busy)", out)
         self.assertNotIn("swept", issues["ABC-1"])
-        del self.fail["abc-1"]
+        del self.fail["identity:r1-abc-1"]
         issues, out = self.finish(issues)          # --resume: the next finish retries it
         self.assertEqual(len(self.rm), 2)
         self.assertTrue(issues["ABC-1"]["swept"])
         self.assertNotIn("NOT SWEPT", out)
 
     def test_failure_without_json_still_names_a_reason(self):
-        self.fail["abc-1"] = (2, "")
+        self.fail["identity:r1-abc-1"] = (2, "")
         _, out = self.finish({"ABC-1": self.entry(1, "merged", 11)})
         self.assertIn("NOT SWEPT 1: ABC-1 (exit 2)", out)
-
-    def test_already_gone_worktree_counts_as_swept(self):
-        self.fail["abc-1"] = (1, '{"ok": false, "error": {"code": "selector_not_found"}}')
-        issues, out = self.finish({"ABC-1": self.entry(1, "merged", 11)})
-        self.assertTrue(issues["ABC-1"]["swept"])
-        self.assertNotIn("NOT SWEPT", out)
 
     def test_resume_sweeps_a_held_pr_merged_since_and_keeps_a_held_open_one(self):
         merged_prs = {"21"}
@@ -486,7 +508,7 @@ class Sweep(unittest.TestCase):
         with mock.patch.object(cl, "gh", gh):
             cl.reconcile(d)                         # what --resume runs first
         issues, out = self.finish(d["issues"])
-        self.assertEqual([a[4] for a in self.rm], ["name:abc-1"])
+        self.assertEqual(self.removed(), ["identity:r1-abc-1"])
         self.assertTrue(issues["ABC-1"]["swept"])
         self.assertNotIn("swept", issues["ABC-2"])
         self.assertIn("merged 0 (-); held 2", out)  # hand-merged: swept, still not a wave merge
@@ -494,6 +516,17 @@ class Sweep(unittest.TestCase):
     def test_swept_worktree_is_not_removed_twice(self):
         self.finish({"ABC-1": self.entry(1, "merged", 11, swept=True), "ABC-2": self.entry(2, "running", None)})
         self.assertEqual(self.rm, [])
+
+    def test_finish_refuses_while_another_loop_holds_the_lock(self):
+        Path(cl.LOCK).write_text("4242")
+        with mock.patch.object(cl, "pid_alive", lambda pid: True), self.assertRaises(SystemExit):
+            self.finish({"ABC-1": self.entry(1, "merged", 11)})
+        self.assertEqual(self.rm, [])
+
+
+def wt(repo, name, pr=None, main=False):
+    return {"worktreeId": f"{repo}::/w/{name}", "displayName": name, "isMainWorktree": main,
+            "identity": {"key": f"{repo}-{name}"}, "linkedPR": {"number": pr, "state": "open"} if pr else None}
 
 
 class LinearAdapterCommands(unittest.TestCase):

@@ -631,7 +631,7 @@ cat >"$CO/bin/orca" <<'EOF'
 case "$1 $2" in
   "repo list") printf '{"result":{"repos":[{"id":"r1","path":"%s"}]}}\n' "$BOX" ;;
   "orchestration worker-list") echo '{"result":{"workers":[]}}' ;;
-  "worktree ps") echo '{"result":{"worktrees":[{"worktreeId":"r1::/w/abc-1","displayName":"abc-1","isMainWorktree":false,"linkedPR":{"number":21,"state":"open"}},{"worktreeId":"r1::/w/abc-2","displayName":"abc-2","isMainWorktree":false,"linkedPR":{"number":22,"state":"open"}}]}}' ;;
+  "worktree ps") echo '{"result":{"worktrees":[{"worktreeId":"r1::/w/abc-1","displayName":"abc-1","identity":{"key":"wt-abc-1"},"isMainWorktree":false,"linkedPR":{"number":21,"state":"open"}},{"worktreeId":"r1::/w/abc-2","displayName":"abc-2","identity":{"key":"wt-abc-2"},"isMainWorktree":false,"linkedPR":{"number":22,"state":"open"}},{"worktreeId":"r2::/x/abc-1","displayName":"abc-1","identity":{"key":"other-repo"},"isMainWorktree":false,"linkedPR":null}]}}' ;;
   "worktree rm") echo "$*" >>"$CO/rm.log"; echo '{"ok":true}' ;;
   *) echo '{"result":{}}' ;;
 esac
@@ -652,7 +652,8 @@ st=0; (cd "$BOX" && PATH="$CO/bin:$PATH" HOME="$CO/home" CO="$CO" BOX="$BOX" bas
 out="$(cat "$CO/out.txt")"; rm_log="$(cat "$CO/rm.log" 2>/dev/null)"
 assert_eq "coord-sweep/exit-0" "0" "$st"
 assert_contains "coord-sweep/walk-skipped" "$out" "walk: skipped (no .claude/wave/walk.sh)"
-assert_contains "coord-sweep/hand-merged-held-swept" "$rm_log" "worktree rm --worktree name:abc-1 --force --delete-branch"
+assert_contains "coord-sweep/hand-merged-held-swept" "$rm_log" "worktree rm --worktree identity:wt-abc-1 --force --delete-branch"
+assert_not_contains "coord-sweep/other-repo-untouched" "$rm_log" "other-repo"
 assert_not_contains "coord-sweep/held-open-kept" "$rm_log" "abc-2"
 assert_not_contains "coord-sweep/nothing-unswept" "$out" "NOT SWEPT"
   ;;
