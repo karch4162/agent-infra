@@ -420,19 +420,29 @@ class Sweep(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp())
         self.rm, self.fail = [], {}   # identity -> (exit, stdout) for `orca worktree rm`
         self.ps = [wt("r1", "abc-1"), wt("r1", "abc-2"), wt("r1", "abc-9")]
-        self.ps_out = None            # raw `orca worktree ps` stdout override
+        self.ps_out = None            # (exit, stdout) override for `orca worktree ps`
+        self.heads = {"11": "wave/abc-1", "21": "wave/abc-1", "22": "wave/abc-2"}   # PR -> headRefName
         for target in (mock.patch.object(cl, "log", lambda *a: None),
                        mock.patch.object(cl, "track", lambda *a, **k: None),
                        mock.patch.object(cl, "REPO", "r1"),
                        mock.patch.object(cl, "STATE", str(self.tmp / "state.json")),
                        mock.patch.object(cl, "LOCK", str(self.tmp / "state.json.lock")),
+                       mock.patch.object(cl, "gh", self.fake_gh),
                        mock.patch.object(cl.subprocess, "run", self.fake_run)):
             target.start(); self.addCleanup(target.stop)
 
+    def fake_gh(self, *args):
+        if args[:2] == ("pr", "view") and "headRefName" in args:
+            return json.dumps({"headRefName": self.heads.get(args[2], "")})
+        if args[:2] == ("pr", "view") and "state" in args:   # PR 21 was merged by hand
+            return json.dumps({"state": "MERGED" if args[2] == "21" else "OPEN"})
+        raise AssertionError(f"unexpected gh {args}")
+
     def fake_run(self, args, **_):
-        if args[:3] == ("orca", "worktree", "ps"):   # sh() passes a tuple; Orca still calls every PR open
-            out = self.ps_out if self.ps_out is not None else "noise\n" + json.dumps({"result": {"worktrees": self.ps}})
-            return types.SimpleNamespace(returncode=0, stdout=out, stderr="")
+        if args[:3] == ["orca", "worktree", "ps"]:   # Orca still calls every PR open
+            ok = (0, "noise\n" + json.dumps({"ok": True, "result": {"worktrees": self.ps}}))
+            rc, out = self.ps_out if self.ps_out is not None else ok
+            return types.SimpleNamespace(returncode=rc, stdout=out, stderr="")
         if args[:3] == ["orca", "worktree", "rm"]:
             self.rm.append(args)
             rc, out = self.fail.get(args[4], (0, '{"ok": true}'))
@@ -468,18 +478,39 @@ class Sweep(unittest.TestCase):
         self.ps = [wt("other", "abc-1"), wt("r1", "abc-1", main=True)]
         issues, out = self.finish({"ABC-1": self.entry(1, "merged", 11)})
         self.assertEqual(self.rm, [])
-        self.assertTrue(issues["ABC-1"]["swept"])   # none of this repo's: already gone
+        self.assertTrue(issues["ABC-1"]["swept"])   # ps answered, none of this repo's: already gone
 
-    def test_worktree_linked_to_another_pr_is_kept_and_named(self):
-        self.ps = [wt("r1", "abc-1", pr=99)]
+    def test_a_row_on_another_host_is_not_this_checkout(self):
+        self.ps = [wt("r1", "abc-1", host="paired-box")]
+        self.finish({"ABC-1": self.entry(1, "merged", 11)})
+        self.assertEqual(self.rm, [])
+
+    def test_a_respawned_worktree_on_another_branch_is_kept_and_named(self):
+        # the old checkout went by hand and the issue was spawned again: same name, no PR yet
+        self.ps = [wt("r1", "abc-1", branch="wave/abc-1-2")]
         issues, out = self.finish({"ABC-1": self.entry(1, "merged", 11)})
         self.assertEqual(self.rm, [])
-        self.assertIn("NOT SWEPT 1: ABC-1 (worktree is linked to PR #99, not #11)", out)
+        self.assertIn("NOT SWEPT 1: ABC-1 (worktree is on wave/abc-1-2, PR #11 is wave/abc-1)", out)
+
+    def test_unreadable_pr_head_keeps_the_worktree(self):
+        self.heads = {}
+        _, out = self.finish({"ABC-1": self.entry(1, "merged", 11)})
+        self.assertEqual(self.rm, [])
+        self.assertIn("NOT SWEPT 1: ABC-1 (could not read PR #11's head branch)", out)
+
+    def test_a_row_without_identity_is_named_not_fatal(self):
+        bad = wt("r1", "abc-1"); bad["identity"] = None
+        self.ps = [bad, wt("r1", "abc-2")]
+        _, out = self.finish({"ABC-1": self.entry(1, "merged", 11), "ABC-2": self.entry(2, "merged", 22)})
+        self.assertEqual(self.removed(), ["identity:r1-abc-2"])
+        self.assertIn("NOT SWEPT 1: ABC-1 (worktree has no Orca identity)", out)
 
     def test_unreadable_ps_sweeps_nothing_and_says_so(self):
-        for raw in ("", "orca: not running"):
-            with self.subTest(raw=raw):
-                self.rm, self.ps_out = [], raw
+        empty = json.dumps({"ok": True, "result": {"worktrees": []}})
+        for ps in ((0, ""), (0, "orca: not running"), (1, empty),
+                   (0, '{"ok": false, "error": {"code": "runtime_unavailable"}}')):
+            with self.subTest(ps=ps):
+                self.rm, self.ps_out = [], ps
                 issues, out = self.finish({"ABC-1": self.entry(1, "merged", 11)})
                 self.assertEqual(self.rm, [])
                 self.assertNotIn("swept", issues["ABC-1"])
@@ -502,11 +533,8 @@ class Sweep(unittest.TestCase):
         self.assertIn("NOT SWEPT 1: ABC-1 (exit 2)", out)
 
     def test_resume_sweeps_a_held_pr_merged_since_and_keeps_a_held_open_one(self):
-        merged_prs = {"21"}
-        gh = lambda *a: json.dumps({"state": "MERGED" if a[2] in merged_prs else "OPEN"})  # noqa: E731
         d = {"run": "run_1", "issues": {"ABC-1": self.entry(1, "held", 21), "ABC-2": self.entry(2, "held", 22)}}
-        with mock.patch.object(cl, "gh", gh):
-            cl.reconcile(d)                         # what --resume runs first
+        cl.reconcile(d)                             # what --resume runs first
         issues, out = self.finish(d["issues"])
         self.assertEqual(self.removed(), ["identity:r1-abc-1"])
         self.assertTrue(issues["ABC-1"]["swept"])
@@ -522,11 +550,25 @@ class Sweep(unittest.TestCase):
         with mock.patch.object(cl, "pid_alive", lambda pid: True), self.assertRaises(SystemExit):
             self.finish({"ABC-1": self.entry(1, "merged", 11)})
         self.assertEqual(self.rm, [])
+        self.assertEqual(Path(cl.LOCK).read_text(), "4242")   # the live loop keeps its lock
+
+    def test_a_stale_lock_is_taken_over_and_only_our_own_is_dropped(self):
+        Path(cl.LOCK).write_text("4242")
+        with mock.patch.object(cl, "pid_alive", lambda pid: False):
+            cl.take_lock()
+        self.assertEqual(Path(cl.LOCK).read_text(), str(os.getpid()))
+        Path(cl.LOCK).write_text("777")      # another loop took it after us
+        cl.drop_lock()
+        self.assertTrue(Path(cl.LOCK).exists())
+        Path(cl.LOCK).write_text(str(os.getpid()))
+        cl.drop_lock()
+        self.assertFalse(Path(cl.LOCK).exists())
 
 
-def wt(repo, name, pr=None, main=False):
-    return {"worktreeId": f"{repo}::/w/{name}", "displayName": name, "isMainWorktree": main,
-            "identity": {"key": f"{repo}-{name}"}, "linkedPR": {"number": pr, "state": "open"} if pr else None}
+def wt(repo, name, main=False, branch=None, host="local"):
+    return {"worktreeId": f"{repo}::/w/{name}", "displayName": name, "isMainWorktree": main, "hostId": host,
+            "branch": f"refs/heads/{branch or 'wave/' + name}", "identity": {"key": f"{repo}-{name}"},
+            "linkedPR": {"number": 1, "state": "open"}}
 
 
 class LinearAdapterCommands(unittest.TestCase):

@@ -34,13 +34,27 @@ def pid_alive(pid):
     return code.value == 259   # STILL_ACTIVE
 def take_lock():
     # Killing the bash wrapper orphans this python loop (2026-10-22: two loops on one Run,
-    # the stale one overwrote the state file every tick). One loop per Run, enforced here.
-    if os.path.exists(LOCK):
-        try: other = int(open(LOCK).read().strip() or 0)
-        except ValueError: other = 0
-        if other and other != os.getpid() and pid_alive(other):
-            sys.exit(f"another coordinator loop (pid {other}) is alive on {RUN}; kill it first: {LOCK}")
-    open(LOCK, 'w').write(str(os.getpid()))
+    # the stale one overwrote the state file every tick). One writer per Run, enforced here:
+    # O_EXCL makes the create atomic, so two --resume calls cannot both take it.
+    for _ in range(2):
+        try: fd = os.open(LOCK, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            try:
+                with open(LOCK) as f: other = int(f.read().strip() or 0)
+            except (ValueError, OSError): other = 0
+            if other and other != os.getpid() and pid_alive(other):
+                sys.exit(f"another coordinator loop (pid {other}) is alive on {RUN}; kill it first: {LOCK}")
+            # shortcut: an empty lock is read as stale; a rival between create and write loses it
+            try: os.remove(LOCK)
+            except FileNotFoundError: pass
+            continue
+        os.write(fd, str(os.getpid()).encode()); os.close(fd); return
+    sys.exit(f"could not take {LOCK}: another coordinator is starting on {RUN}")
+def drop_lock():   # only our own: never a lock another loop took after a stale takeover
+    try:
+        with open(LOCK) as f: mine = f.read().strip() == str(os.getpid())
+        if mine: os.remove(LOCK)
+    except OSError: pass
 def reconcile(d):
     # --resume trusts GitHub, not the file: a merge that happened under a lost loop is still a merge.
     for k, v in d['issues'].items():
@@ -56,16 +70,25 @@ def reconcile(d):
             track(k, status=os.environ.get('WAVE_STATE_DONE'), comment=f"wave: held PR #{v['pr']} merged by hand")
 def repo_worktrees():
     # name: selectors match every repo Orca manages (status.sh's cross-repo incident), so the
-    # sweep resolves this repo's own entries and removes by identity. Raises when ps is unreadable.
-    out = sh('orca', 'worktree', 'ps', '--json')
-    ws = json.loads(out[out.index('{'):])['result']['worktrees']
-    return [w for w in ws if not w.get('isMainWorktree')
+    # sweep reads this repo's own local rows and removes by identity. Raises unless ps answered.
+    r = subprocess.run(['orca', 'worktree', 'ps', '--json'], capture_output=True, text=True)
+    out = r.stdout or ''
+    res = json.loads(out[out.index('{'):]) if '{' in out else {}
+    if r.returncode or res.get('ok') is False or 'result' not in res:
+        raise ValueError(f"exit {r.returncode}: {' '.join(out.split())[-100:] or (r.stderr or '').strip()[-100:]}")
+    return [w for w in res['result']['worktrees'] if not w.get('isMainWorktree')
+            and w.get('hostId', 'local') == 'local'
             and (w.get('worktreeId') or w.get('id') or '').startswith(REPO + '::')]
+def pr_branch(pr):
+    try: return json.loads(gh('pr', 'view', str(pr), '--json', 'headRefName') or '{}').get('headRefName') or ''
+    except ValueError: return ''
 def sweep(d):
     """Remove each merged issue's worktree (INNOV-472). The state file says what merged: Orca's
     linkedPR state (status.sh --sweep) lags `gh pr merge`, so that sweep kept the just-merged
     worktrees. A held PR merged by hand is swept too; a held, open one keeps its checkout for
-    the human. A failure stays in the state file (sweepError) until a --resume removes it."""
+    the human. Only a worktree on the PR's own head branch is removed, so a later re-spawn of
+    the same issue is never taken. A failure stays in the state file (sweepError) until a
+    --resume removes it."""
     todo = [(k, v) for k, v in d['issues'].items()
             if not v.get('swept') and (v['status'] == 'merged' or v.get('mergedByHand'))]
     if not todo: return
@@ -77,20 +100,24 @@ def sweep(d):
         log('sweep skipped:', todo[0][1]['sweepError']); return
     for k, v in todo:
         match = [w for w in wts if w.get('displayName') == v['slug']]
-        linked = [(w.get('linkedPR') or {}).get('number') for w in match]
-        why = ''
-        if not match:   # removed earlier, by hand or a previous finish
+        if not match:   # ps answered and this repo has none: removed earlier, by hand or a previous finish
             v['swept'] = True; v.pop('sweepError', None); log(k, f"worktree {v['slug']} already gone"); continue
+        w = match[0]
+        branch = (w.get('branch') or '').replace('refs/heads/', '', 1)
+        head = pr_branch(v['pr']) if v.get('pr') else ''
+        key = (w.get('identity') or {}).get('key')
         if len(match) > 1: why = f"{len(match)} worktrees named {v['slug']}"
-        elif linked[0] and v.get('pr') and linked[0] != v['pr']: why = f"worktree is linked to PR #{linked[0]}, not #{v['pr']}"
+        elif not head: why = f"could not read PR #{v.get('pr')}'s head branch"
+        elif branch != head: why = f"worktree is on {branch or 'no branch'}, PR #{v['pr']} is {head}"
+        elif not key: why = 'worktree has no Orca identity'
         else:
-            r = subprocess.run(['orca', 'worktree', 'rm', '--worktree', f"identity:{match[0]['identity']['key']}",
+            r = subprocess.run(['orca', 'worktree', 'rm', '--worktree', f"identity:{key}",
                                 '--force', '--delete-branch', '--json'], capture_output=True, text=True)
+            if r.returncode == 0:
+                v['swept'] = True; v.pop('sweepError', None); log(k, f"worktree {v['slug']} removed"); continue
             out = r.stdout or ''
             try: code = (json.loads(out[out.index('{'):]).get('error') or {}).get('code', '')
             except ValueError: code = ''
-            if r.returncode == 0:
-                v['swept'] = True; v.pop('sweepError', None); log(k, f"worktree {v['slug']} removed"); continue
             why = code or ' '.join(((r.stderr or '') + out).split())[-160:] or f'exit {r.returncode}'
         v['sweepError'] = why; log(k, f"worktree {v['slug']} NOT removed: {why}")
 def report(d, walk):
@@ -109,7 +136,7 @@ def finish(walk):
     try:
         d = load(); sweep(d); save(d); report(d, walk)
     finally:
-        os.remove(LOCK)
+        drop_lock()
 def save(d): json.dump(d, open(STATE, 'w'), indent=1)
 def log(*a): print(time.strftime('%H:%M:%S'), *a, flush=True)
 
@@ -316,7 +343,7 @@ def main():
         settle(d); save(d)
         if all(v['status'] == 'done' for v in d['issues'].values() if v['status'] in ('running','done')): time.sleep(60)  # CI pending
     save(d)
-    os.remove(LOCK)
+    drop_lock()
     log('workers settled:', {k: v['status'] for k, v in d['issues'].items()})
 
 

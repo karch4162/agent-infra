@@ -278,7 +278,8 @@ merged bodies' `NOT VERIFIED IN BROWSER` and `MIGRATION: yes` lines, runs the re
 absent), sweeps merged worktrees, and prints one `WAVE ... merged N; held M; walk: ...`
 line. Held PRs are not walked this wave. The sweep reads the run's state file, not Orca's
 PR state (which lags the merge): it removes this repo's worktree named for each merged
-issue (by its Orca identity, never a cross-repo `name:`), plus a
+issue (by its Orca identity, never a cross-repo `name:`, and only while it is on the PR's
+head branch), plus a
 held PR's once `--resume` finds it merged by hand, and keeps held, open ones. A worktree
 that will not go is named in the WAVE line as `NOT SWEPT` (INNOV-472).
 
