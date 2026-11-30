@@ -121,14 +121,7 @@ did=r.get('deliveryId'); print('ACK '+did if did else '')" <<< "$OUT")"
   fi
 fi
 
-# sweep merged worktrees only; held ones keep their checkout for the human
-( cd "$MAIN_CHECKOUT" && bash "$WAVE_HOME/status.sh" --sweep | bash ) >/dev/null 2>&1 || true
-
-python - "$STATE" "$WALK_RESULT" <<'PY'
-import json,sys
-d=json.load(open(sys.argv[1])); I=d['issues']
-merged=[f"{k} #{v['pr']}" for k,v in I.items() if v['status']=='merged']
-held=[f"{k}" + (f" #{v['pr']}" if v['pr'] else '') + f" - {v['reason']}" for k,v in I.items() if v['status']=='held']
-print(f"WAVE {d['run']}: merged {len(merged)} ({', '.join(merged) or '-'}); held {len(held)}" + (": " + '; '.join(held) if held else '') + f"; walk: {sys.argv[2]}")
-print("Now: review the wave-held PRs, read the walker's tickets, and run /brain:save once.")
-PY
+# Sweep by the state file, not Orca's lagging PR-state view (INNOV-472): merged and
+# hand-merged held issues lose their worktree; held, open ones keep it for the human. A
+# worktree that would not go is named in the WAVE line, never dropped.
+python "$WAVE_HOME_NATIVE/autonomy/coordinator_loop.py" --finish "$WALK_RESULT"

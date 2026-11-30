@@ -1,8 +1,8 @@
 """The supervised wave's wait / gate / merge loop (SPO-640), run by coordinator.sh.
 
 Lifted out of coordinator.sh's inline heredoc (INNOV-463) so its settle paths can be
-driven by a test. coordinator.sh owns spawn, walk, sweep and the report; this file only
-moves data between orca, gh and the state file. Importing it has no side effects:
+driven by a test. coordinator.sh owns spawn and the walk; `--finish` sweeps and reports
+(INNOV-472). This file only moves data between orca, gh and the state file. Importing it has no side effects:
 the env is read here, the loop runs in main().
 """
 import json, math, os, re, subprocess, sys, time
@@ -49,9 +49,39 @@ def reconcile(d):
                 v.update(status='merged', pr=pr); log(k, f'PR #{pr} already merged; reconciled')
         elif v['status'] == 'held' and v.get('pr') and pr_merged(v['pr']) and not v.get('mergedByHand'):
             # a human merged a held PR: undo the hold's ticket rewind, but it stays held here
-            # (never walked or swept as a clean wave merge; the gate never passed it)
+            # (never walked or counted as a clean wave merge; the gate never passed it). Its
+            # worktree is swept by finish() (INNOV-472).
             v['mergedByHand'] = True; log(k, f"held PR #{v['pr']} merged by hand; ticket back to done")
             track(k, status=os.environ.get('WAVE_STATE_DONE'), comment=f"wave: held PR #{v['pr']} merged by hand")
+def sweep(d):
+    """Remove each merged issue's worktree by slug (INNOV-472). The state file says what merged:
+    Orca's linkedPR state (status.sh --sweep) lags `gh pr merge`, so that sweep kept the
+    just-merged worktrees. A held PR merged by hand is swept too; a held, open one keeps its
+    checkout for the human. A failure stays in the state file until a --resume removes it."""
+    for k, v in d['issues'].items():
+        if v.get('swept') or not (v['status'] == 'merged' or v.get('mergedByHand')): continue
+        r = subprocess.run(['orca', 'worktree', 'rm', '--worktree', f"name:{v['slug']}", '--force',
+                            '--delete-branch', '--json'], capture_output=True, text=True)
+        out = r.stdout or ''
+        try: code = (json.loads(out[out.index('{'):]).get('error') or {}).get('code', '')
+        except ValueError: code = ''
+        if r.returncode == 0 or code == 'selector_not_found':   # not found: swept earlier, by hand
+            v['swept'] = True; v.pop('sweepError', None)
+            log(k, f"worktree {v['slug']} " + ('already gone' if code else 'removed'))
+        else:
+            v['sweepError'] = code or ' '.join(((r.stderr or '') + out).split())[-160:] or f'exit {r.returncode}'
+            log(k, f"worktree {v['slug']} NOT removed: {v['sweepError']}")
+def report(d, walk):
+    I = d['issues']
+    merged = [f"{k} #{v['pr']}" for k, v in I.items() if v['status'] == 'merged']
+    held = [f"{k}" + (f" #{v['pr']}" if v['pr'] else '') + f" - {v['reason']}" for k, v in I.items() if v['status'] == 'held']
+    kept = [f"{k} ({v['sweepError']})" for k, v in I.items() if v.get('sweepError')]
+    print(f"WAVE {d['run']}: merged {len(merged)} ({', '.join(merged) or '-'}); held {len(held)}"
+          + (": " + '; '.join(held) if held else '') + f"; walk: {walk}"
+          + (f"; NOT SWEPT {len(kept)}: " + '; '.join(kept) if kept else ''))
+    print("Now: review the wave-held PRs, read the walker's tickets, and run /brain:save once.")
+def finish(walk):
+    d = load(); sweep(d); save(d); report(d, walk)
 def save(d): json.dump(d, open(STATE, 'w'), indent=1)
 def log(*a): print(time.strftime('%H:%M:%S'), *a, flush=True)
 
@@ -263,4 +293,5 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    if sys.argv[1:2] == ['--finish']: finish(sys.argv[2] if len(sys.argv) > 2 else '')
+    else: main()
