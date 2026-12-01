@@ -276,7 +276,13 @@ comments each merged PR with its `cost.sh` split, builds the walk checklist from
 merged bodies' `NOT VERIFIED IN BROWSER` and `MIGRATION: yes` lines, runs the repo's
 `.claude/wave/walk.sh` as a supervised worker (skipped when the file or the lines are
 absent), sweeps merged worktrees, and prints one `WAVE ... merged N; held M; walk: ...`
-line. Held PRs are not walked this wave.
+line. Held PRs are not walked this wave. The sweep reads the run's state file, not Orca's
+PR state (which lags the merge): it removes this repo's worktree named for each merged
+issue (by its Orca identity, never a cross-repo `name:`, and only while it is on the PR's
+head branch, on this machine), plus a
+held PR's once `--resume` finds it merged by hand. It keeps held, open ones and a
+self-merged (never gated) one for you to read. A worktree that will not go, or is on
+another host, is named in the WAVE line as `NOT SWEPT` (INNOV-472).
 
 The ticket follows the PR through the tick's tracker adapter (`jira_tracker.tracker_for`,
 by `WAVE_TRACKER`; INNOV-463): a held PR moves its ticket back to `WAVE_STATE_HELD` (default

@@ -1,13 +1,14 @@
 """The supervised wave's wait / gate / merge loop (SPO-640), run by coordinator.sh.
 
 Lifted out of coordinator.sh's inline heredoc (INNOV-463) so its settle paths can be
-driven by a test. coordinator.sh owns spawn, walk, sweep and the report; this file only
-moves data between orca, gh and the state file. Importing it has no side effects:
+driven by a test. coordinator.sh owns spawn and the walk; `--finish` sweeps and reports
+(INNOV-472). This file only moves data between orca, gh and the state file. Importing it has no side effects:
 the env is read here, the loop runs in main().
 """
 import json, math, os, re, subprocess, sys, time
 RUN, STATE, WAVE, MAIN = (os.environ.get(k, '') for k in ('RUN','STATE','WAVE_HOME','MAIN_CHECKOUT'))
 BASE = os.environ.get('BASE_BRANCH', '')
+REPO = os.environ.get('REPO_ID', '')   # Orca repo id, scopes the sweep
 CONFIG = os.environ.get('WAVE_CONFIG', '')   # the repo's config.env, as lib.sh resolved it
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -22,24 +23,31 @@ def oj(*args):  # orca --json -> result
 def gh(*args): return sh('gh', *args, cwd=MAIN)
 def load(): return json.load(open(STATE))
 LOCK = STATE + '.lock'
-def pid_alive(pid):
-    if os.name != 'nt':
-        try: os.kill(pid, 0); return True
-        except OSError: return False
-    import ctypes  # os.kill(pid, 0) TERMINATES on Windows; ask the kernel instead
-    k = ctypes.windll.kernel32; h = k.OpenProcess(0x1000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION
-    if not h: return False
-    code = ctypes.c_ulong(); k.GetExitCodeProcess(h, ctypes.byref(code)); k.CloseHandle(h)
-    return code.value == 259   # STILL_ACTIVE
+_lock = None
+def _lock_byte(fh, op):   # msvcrt locks from the current offset: a byte far past the pid text
+    import msvcrt; fh.seek(1 << 20); msvcrt.locking(fh.fileno(), op, 1)
 def take_lock():
     # Killing the bash wrapper orphans this python loop (2026-10-22: two loops on one Run,
-    # the stale one overwrote the state file every tick). One loop per Run, enforced here.
-    if os.path.exists(LOCK):
-        try: other = int(open(LOCK).read().strip() or 0)
-        except ValueError: other = 0
-        if other and other != os.getpid() and pid_alive(other):
-            sys.exit(f"another coordinator loop (pid {other}) is alive on {RUN}; kill it first: {LOCK}")
-    open(LOCK, 'w').write(str(os.getpid()))
+    # the stale one overwrote the state file every tick). One writer per Run, enforced by an
+    # OS lock (daily_cap.RunLock's scheme): the kernel drops it when the holder dies, so a
+    # crashed loop leaves no stale lock to take over and two --resume calls cannot both win.
+    global _lock
+    fh = open(LOCK, 'a+b')
+    try:
+        if os.name == 'nt': _lock_byte(fh, __import__('msvcrt').LK_NBLCK)
+        else: import fcntl; fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        fh.seek(0); other = fh.read(32).decode(errors='replace').strip() or '?'; fh.close()
+        sys.exit(f"another coordinator loop (pid {other}) is alive on {RUN}; kill it first: {LOCK}")
+    fh.seek(0); fh.truncate(); fh.write(str(os.getpid()).encode()); fh.flush()   # for that message
+    _lock = fh
+def drop_lock():   # the file stays: unlocking, not deleting, hands it on
+    global _lock
+    if not _lock: return
+    if os.name == 'nt':
+        try: _lock_byte(_lock, __import__('msvcrt').LK_UNLCK)
+        except OSError: pass
+    _lock.close(); _lock = None
 def reconcile(d):
     # --resume trusts GitHub, not the file: a merge that happened under a lost loop is still a merge.
     for k, v in d['issues'].items():
@@ -49,9 +57,83 @@ def reconcile(d):
                 v.update(status='merged', pr=pr); log(k, f'PR #{pr} already merged; reconciled')
         elif v['status'] == 'held' and v.get('pr') and pr_merged(v['pr']) and not v.get('mergedByHand'):
             # a human merged a held PR: undo the hold's ticket rewind, but it stays held here
-            # (never walked or swept as a clean wave merge; the gate never passed it)
+            # (never walked or counted as a clean wave merge; the gate never passed it). Its
+            # worktree is swept by finish() (INNOV-472).
             v['mergedByHand'] = True; log(k, f"held PR #{v['pr']} merged by hand; ticket back to done")
             track(k, status=os.environ.get('WAVE_STATE_DONE'), comment=f"wave: held PR #{v['pr']} merged by hand")
+def repo_worktrees():
+    # name: selectors match every repo Orca manages (status.sh's cross-repo incident), so the
+    # sweep reads this repo's own rows (any host) and removes by identity. Raises unless ps answered.
+    r = subprocess.run(['orca', 'worktree', 'ps', '--limit', '10000', '--json'], capture_output=True, text=True)
+    out = r.stdout or ''
+    res = json.loads(out[out.index('{'):]) if '{' in out else {}
+    if r.returncode or res.get('ok') is False or 'result' not in res:
+        raise ValueError(f"exit {r.returncode}: {' '.join(out.split())[-100:] or (r.stderr or '').strip()[-100:]}")
+    if res['result'].get('truncated') or (res['result'].get('hostScope') or {}).get('omittedHostIds'):
+        raise ValueError('partial list (truncated or a host omitted)')   # absent is not gone
+    return [w for w in res['result']['worktrees'] if not w.get('isMainWorktree')
+            and (w.get('worktreeId') or w.get('id') or '').startswith(REPO + '::')]
+def pr_branch(pr):
+    try: return json.loads(gh('pr', 'view', str(pr), '--json', 'headRefName') or '{}').get('headRefName') or ''
+    except ValueError: return ''
+def sweep(d):
+    """Remove each merged issue's worktree (INNOV-472). The state file says what merged: Orca's
+    linkedPR state (status.sh --sweep) lags `gh pr merge`, so that sweep kept the just-merged
+    worktrees. A held PR merged by hand is swept too; a held, open one, or one the worker merged before the gate, keeps its checkout for
+    the human. Only a local worktree on the PR's own head branch is removed, so a later re-spawn of
+    the same issue is never taken. A failure stays in the state file (sweepError) until a
+    --resume removes it."""
+    todo = [(k, v) for k, v in d['issues'].items() if not v.get('swept') and (v['status'] == 'merged'
+            or v.get('mergedByHand') and v.get('reason') != SELF_MERGED)]   # never gated: keep it for the human
+    if not todo: return
+    try:
+        if not REPO: raise ValueError('REPO_ID unset')
+        wts = repo_worktrees()
+    except (ValueError, KeyError, TypeError) as e:
+        for k, v in todo: v['sweepError'] = f'orca worktree ps unreadable: {e}'[:160]
+        log('sweep skipped:', todo[0][1]['sweepError']); return
+    for k, v in todo:
+        match = [w for w in wts if w.get('displayName') == v['slug']]
+        if not match:   # ps answered and this repo has none: removed earlier, by hand or a previous finish
+            v['swept'] = True; v.pop('sweepError', None); log(k, f"worktree {v['slug']} already gone"); continue
+        w = match[0]
+        branch = (w.get('branch') or '').replace('refs/heads/', '', 1)
+        head = pr_branch(v['pr']) if v.get('pr') else ''
+        key = (w.get('identity') or {}).get('key')
+        away = [w.get('hostId') for w in match if w.get('hostId', 'local') != 'local']
+        if away: why = f"worktree is on host {away[0]}, not this machine"
+        elif len(match) > 1: why = f"{len(match)} worktrees named {v['slug']}"
+        elif not head: why = f"could not read PR #{v.get('pr')}'s head branch"
+        elif branch != head: why = f"worktree is on {branch or 'no branch'}, PR #{v['pr']} is {head}"
+        elif not key: why = 'worktree has no Orca identity'
+        else:
+            r = subprocess.run(['orca', 'worktree', 'rm', '--worktree', f"identity:{key}",
+                                '--force', '--delete-branch', '--json'], capture_output=True, text=True)
+            if r.returncode == 0:
+                v['swept'] = True; v.pop('sweepError', None); log(k, f"worktree {v['slug']} removed"); continue
+            out = r.stdout or ''
+            try: code = (json.loads(out[out.index('{'):]).get('error') or {}).get('code', '')
+            except ValueError: code = ''
+            why = code or ' '.join(((r.stderr or '') + out).split())[-160:] or f'exit {r.returncode}'
+        v['sweepError'] = why; log(k, f"worktree {v['slug']} NOT removed: {why}")
+def report(d, walk):
+    I = d['issues']
+    merged = [f"{k} #{v['pr']}" for k, v in I.items() if v['status'] == 'merged']
+    held = [f"{k}" + (f" #{v['pr']}" if v['pr'] else '') + f" - {v['reason']}" for k, v in I.items() if v['status'] == 'held']
+    kept = [f"{k} ({v['sweepError']})" for k, v in I.items() if v.get('sweepError')]
+    print(f"WAVE {d['run']}: merged {len(merged)} ({', '.join(merged) or '-'}); held {len(held)}"
+          + (": " + '; '.join(held) if held else '') + f"; walk: {walk}"
+          + (f"; NOT SWEPT {len(kept)}: " + '; '.join(kept) if kept else ''))
+    print("Now: review the wave-held PRs, read the walker's tickets, and run /brain:save once.")
+def finish(walk):
+    # main() dropped the lock before the walk; a --resume started meanwhile must not have its
+    # reconcile overwritten by this older snapshot, so finish holds the same one-writer lock.
+    take_lock()
+    try:
+        d = load(); sweep(d); save(d); report(d, walk)
+    finally:
+        drop_lock()
+SELF_MERGED = 'PR merged outside the coordinator; never gated'
 def save(d): json.dump(d, open(STATE, 'w'), indent=1)
 def log(*a): print(time.strftime('%H:%M:%S'), *a, flush=True)
 
@@ -208,7 +290,7 @@ def settle(d):
         if pr_merged(pr):
             # merged before the gate passed it (a self-merge, or a human): hold for a person,
             # never walk or sweep it as a clean merge; the ticket keeps the worker's done state
-            v['status'], v['reason'] = 'held', 'PR merged outside the coordinator; never gated'
+            v['status'], v['reason'] = 'held', SELF_MERGED
             gh('pr', 'edit', str(pr), '--add-label', 'wave-held')
             oj('orchestration', 'worker-retain', '--dispatch', v['dispatch'])
             track(k, comment=f"wave: held (PR #{pr}) - {v['reason']}"); continue
@@ -258,9 +340,10 @@ def main():
         settle(d); save(d)
         if all(v['status'] == 'done' for v in d['issues'].values() if v['status'] in ('running','done')): time.sleep(60)  # CI pending
     save(d)
-    os.remove(LOCK)
+    drop_lock()
     log('workers settled:', {k: v['status'] for k, v in d['issues'].items()})
 
 
 if __name__ == '__main__':
-    main()
+    if sys.argv[1:2] == ['--finish']: finish(sys.argv[2] if len(sys.argv) > 2 else '')
+    else: main()

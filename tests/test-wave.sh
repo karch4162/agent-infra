@@ -649,6 +649,52 @@ assert_contains "boot-clickup/queue" "$cfg" "WAVE_QUEUE='list 901, status backlo
 assert_contains "boot-clickup/default-done" "$cfg" "WAVE_STATE_DONE='completed'"
 assert_eq "boot-clickup/lib-accepts" "0" "$(spawn_dry)"
 
+
+# --- coordinator sweep (INNOV-472): --resume with no walk.sh skips the walk and still
+# sweeps by the state file. Orca's PR view (stubbed open) is what the old sweep read, so
+# it removed nothing. Linux/macOS only: Windows python cannot exec the PATH stubs below,
+# and would reach the real orca and gh instead.
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) echo "SKIP coord-sweep (Windows python cannot run PATH stubs; CI ubuntu runs it)" ;;
+  *)
+new_sandbox "$JIRA_CONFIG"
+CO="$TMPROOT/coord"; mkdir -p "$CO/bin" "$CO/home"
+cat >"$CO/bin/orca" <<'EOF'
+#!/bin/sh
+case "$1 $2" in
+  "repo list") printf '{"result":{"repos":[{"id":"r1","path":"%s"}]}}\n' "$BOX" ;;
+  "orchestration worker-list") echo '{"result":{"workers":[]}}' ;;
+  "worktree ps") echo '{"result":{"worktrees":[{"worktreeId":"r1::/w/abc-1","displayName":"abc-1","branch":"refs/heads/wave/abc-1","identity":{"key":"wt-abc-1"},"isMainWorktree":false,"linkedPR":{"number":21,"state":"open"}},{"worktreeId":"r1::/w/abc-2","displayName":"abc-2","branch":"refs/heads/wave/abc-2","identity":{"key":"wt-abc-2"},"isMainWorktree":false,"linkedPR":{"number":22,"state":"open"}},{"worktreeId":"r2::/x/abc-1","displayName":"abc-1","branch":"refs/heads/wave/abc-1","identity":{"key":"other-repo"},"isMainWorktree":false,"linkedPR":null}]}}' ;;
+  "worktree rm") echo "$*" >>"$CO/rm.log"; echo '{"ok":true}' ;;
+  *) echo '{"result":{}}' ;;
+esac
+EOF
+cat >"$CO/bin/gh" <<'EOF'
+#!/bin/sh
+case "$*" in
+  *headRefName*) echo '{"headRefName":"wave/abc-1"}' ;;
+  "pr view 21 "*) echo '{"state":"MERGED"}' ;;
+  "pr view "*) echo '{"state":"OPEN"}' ;;
+esac
+EOF
+printf '#!/bin/sh\nexit 0\n' >"$CO/bin/acli"
+command -v python >/dev/null 2>&1 || printf '#!/bin/sh\nexec python3 "$@"\n' >"$CO/bin/python"
+chmod +x "$CO/bin/"*
+cat >"$BOX/.wave-run.run_t.json" <<'EOF'
+{"run": "run_t", "issues": {
+ "ABC-1": {"tier": "normal", "task": "t1", "dispatch": "d1", "slug": "abc-1", "status": "held", "pr": 21, "reason": "HOLD: TIER risk", "rebased": false},
+ "ABC-2": {"tier": "normal", "task": "t2", "dispatch": "d2", "slug": "abc-2", "status": "held", "pr": 22, "reason": "HOLD: TIER risk", "rebased": false}}}
+EOF
+st=0; (cd "$BOX" && PATH="$CO/bin:$PATH" HOME="$CO/home" CO="$CO" BOX="$BOX" bash "$WAVE/coordinator.sh" --resume run_t) >"$CO/out.txt" 2>&1 || st=$?
+out="$(cat "$CO/out.txt")"; rm_log="$(cat "$CO/rm.log" 2>/dev/null)"
+assert_eq "coord-sweep/exit-0" "0" "$st"
+assert_contains "coord-sweep/walk-skipped" "$out" "walk: skipped (no .claude/wave/walk.sh)"
+assert_contains "coord-sweep/hand-merged-held-swept" "$rm_log" "worktree rm --worktree identity:wt-abc-1 --force --delete-branch"
+assert_not_contains "coord-sweep/other-repo-untouched" "$rm_log" "other-repo"
+assert_not_contains "coord-sweep/held-open-kept" "$rm_log" "abc-2"
+assert_not_contains "coord-sweep/nothing-unswept" "$out" "NOT SWEPT"
+  ;;
+esac
 echo
 echo "$PASSED passed, $FAILED failed"
 [[ $FAILED -eq 0 ]]
