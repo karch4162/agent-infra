@@ -48,6 +48,8 @@
 #              WARN only: the caller relays the line; nothing is blocked.
 # Both OK and STALE carry the count and the threshold, so the trend is visible
 # before it becomes a violation (same stance as check-hot-budget.sh).
+# Both also carry a second line, "  semantic cache: ...", on the same stream as the
+# verdict (INNOV-471): the cache path and coverage, or MISSING. Exit codes ignore it.
 set -uo pipefail
 
 VAULT="${BRAIN_ROOT:-${CLAUDE_PROJECT_DIR:-$PWD}}"
@@ -103,9 +105,64 @@ fi
 N="$(printf '%s\n%s\n' "$STALE_LIST" "$DELETED_LIST" | grep -c . | tr -d ' \r')"
 D="$(printf '%s\n' "$DELETED_LIST" | grep -c . | tr -d ' \r')"
 
-# --- 2. verdict — the count is printed on BOTH paths ------------------------
+# --- 2. semantic cache readout (INNOV-471) ----------------------------------
+# graphify runs on wiki/, so its per-note extraction cache sits at
+# wiki/graphify-out/cache/semantic/ (the vault-root graphify-out/cache/ is
+# near-empty by design). Savers who looked in the wrong place read the cache as
+# empty and skipped 5c, or a full build looked like a full re-extract. This line
+# names the path and what a build would cost. Exact coverage needs graphify's
+# own hash (check_semantic_cache); when that cannot run it says "not measured",
+# never a low number. The fallback list is the base checkout's interpreter pin,
+# then the graphify launcher's, then python3.
+cache_readout() {
+  local rel="wiki/graphify-out/cache/semantic" dir notes entries py cand cov
+  dir="$VAULT/$rel"
+  notes="$(find "$VAULT/wiki" \( -name graphify-out -o -name '.*' ! -name . \) -prune -o -type f -name '*.md' -print 2>/dev/null \
+    | grep -Ev '(^|/)(index|hot|log)\.md$' | grep -c . | tr -d ' \r')"
+  if [[ ! -d "$dir" ]]; then
+    echo "  semantic cache: MISSING - $rel not found; a 5c build here re-extracts all $notes note(s). Never delete wiki/graphify-out/: it holds this cache."
+    return
+  fi
+  entries="$(find "$dir/" -type f -name '*.json' 2>/dev/null | grep -c . | tr -d ' \r')"
+  py=""
+  for cand in "$(cat "$VAULT/graphify-out/.graphify_python" 2>/dev/null)" \
+      "$(sed -n '1s/^#!//p; s/^exec \([^ ]*\) -m graphify.*/\1/p' "$(command -v graphify 2>/dev/null || echo /dev/null)" 2>/dev/null | tr -d '\r' | tail -1)" \
+      python3; do
+    [[ -n "$cand" ]] && "$cand" -c 'import graphify.cache' >/dev/null 2>&1 && { py="$cand"; break; }
+  done
+  cov=""
+  if [[ -n "$py" ]]; then
+    # Same call graphify's skill makes in 5c (root=wiki, prompt_file=extraction-spec.md),
+    # with the installed skill's spec first and the package's own copy second.
+    cov="$(cd "$VAULT" && "$py" -c '
+import sys, warnings
+from pathlib import Path
+warnings.simplefilter("ignore")
+import graphify
+from graphify.cache import check_semantic_cache
+spec = next((c for c in (Path.home() / ".claude/skills/graphify/references/extraction-spec.md",
+                         Path(graphify.__file__).parent / "skills/claude/references/extraction-spec.md") if c.is_file()), None)
+if spec is None:
+    print("no extraction-spec.md found"); sys.exit(0)
+wiki = Path("wiki").resolve()
+files = [str(p) for p in wiki.rglob("*.md")
+         if not any(part == "graphify-out" or part.startswith(".") for part in p.relative_to(wiki).parts)
+         and p.name not in ("index.md", "hot.md", "log.md")]
+unc = check_semantic_cache(files, root=Path("wiki"), prompt_file=spec)[3]
+print(f"OK {len(files) - len(unc)} {len(files)}")
+' 2>/dev/null | tr -d '\r' | tail -1)"
+  fi
+  if [[ "$cov" =~ ^OK\ ([0-9]+)\ ([0-9]+)$ ]]; then
+    echo "  semantic cache: $rel - ${BASH_REMATCH[1]}/${BASH_REMATCH[2]} note(s) cached, $((BASH_REMATCH[2] - BASH_REMATCH[1])) to extract on a full build ($entries entries)"
+  else
+    echo "  semantic cache: $rel - $entries entries for $notes note(s); coverage not measured (${cov:-no python with graphify importable})"
+  fi
+}
+
+# --- 3. verdict — the count is printed on BOTH paths ------------------------
 if [[ "$N" -le "$THRESHOLD" ]]; then
   echo "CONCEPT-GRAPH: OK - $N document(s) behind the wiki graph's last commit (threshold $THRESHOLD)"
+  cache_readout
   exit 0
 fi
 
@@ -129,6 +186,7 @@ fi
 
 {
   echo "CONCEPT-GRAPH: STALE - $N document(s) behind, $WAS (threshold $THRESHOLD); wiki graph last committed at ${LAST:0:12}"
+  cache_readout
   echo "  $N wiki note(s) were added/modified/deleted since the concept graph was last built,"
   echo "  across ALL sessions — the session-changed list alone cannot see this."
   echo "  /brain:save runs the refresh on this verdict; declining needs a stated reason,"

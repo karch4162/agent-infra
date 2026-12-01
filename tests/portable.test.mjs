@@ -110,6 +110,27 @@ test('independent sessions get isolated indexes and repeatable worktrees', t => 
   assert.ok(existsSync(join(a.path, 'wiki/hot.md')));
 });
 
+// INNOV-471: wiki/graphify-out/ is gitignored, so a session worktree started cold
+// and a 5c build there re-extracted every note. The session must see the base
+// checkout's semantic cache, write back into it, and stay clean.
+test('a session worktree shares the base checkout semantic cache', t => {
+  const f = fixture(t);
+  writeFileSync(join(f.source, '.gitignore'), '.brain/\nrepos.local.json\nchats/\nwiki/graphify-out/\n');
+  git(f.source, 'commit', '-am', 'ignore the wiki cache'); git(f.source, 'push', 'origin', 'main');
+  const init = f.run('init', '--vault', pathToFileURL(f.remote).href);
+  assert.equal(init.exit, 0, JSON.stringify(init));
+  const rel = 'wiki/graphify-out/cache/semantic';
+  mkdirSync(join(init.vault.path, rel), { recursive: true });
+  writeFileSync(join(init.vault.path, rel, 'base.json'), '{}');
+  const s = f.run('session', 'start', '--session', 'cache-one');
+  assert.equal(s.exit, 0, JSON.stringify(s));
+  assert.ok(existsSync(join(s.path, rel, 'base.json')), 'session sees the base cache entry');
+  writeFileSync(join(s.path, rel, 'session.json'), '{}');
+  assert.ok(existsSync(join(init.vault.path, rel, 'session.json')), 'a session extraction lands in the base cache');
+  assert.equal(git(s.path, 'status', '--porcelain'), '', 'the link leaves the session clean');
+  assert.equal(f.run('session', 'start', '--session', 'cache-one').exit, 0, 'resuming over the link is idempotent');
+});
+
 test('bad vaults and credential-bearing URLs do not bind a project', t => {
   const f = fixture(t);
   assert.equal(f.run('init', '--vault', f.project).exit, 1);

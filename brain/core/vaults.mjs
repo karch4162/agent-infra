@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, realpathSync, lstatSync, symlinkSync, cpSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -144,6 +144,22 @@ export function getSession(vault, id) {
   }
   return record;
 }
+// INNOV-471: wiki/graphify-out/ is gitignored, so a fresh session worktree has no
+// semantic cache and a 5c build there re-extracts every note. Link the base
+// checkout's: entries are content-hashed, so both checkouts can share one
+// directory, and extractions made in the session stay for the next one. Only the
+// semantic/ leaf is linked (stat-index.json beside it is per-checkout), and never
+// over an existing path. The base must ignore the cache to be clean enough to start
+// a session at all, so the link inherits that ignore and the session stays clean.
+// A junction needs no Windows privilege; copy only if linking fails.
+function shareSemanticCache(base, session) {
+  const rel = 'wiki/graphify-out/cache/semantic';
+  const src = join(base, rel), dst = join(session, rel);
+  if (!existsSync(src)) return;
+  try { lstatSync(dst); return; } catch { /* absent: link it */ }
+  mkdirSync(dirname(dst), { recursive: true });
+  try { symlinkSync(src, dst, 'junction'); } catch { cpSync(src, dst, { recursive: true }); }
+}
 export function startSession(vault, id) {
   getSession(vault, id); // validate before deriving filesystem paths
   return locked(join(home(), 'sessions', vault.id, 'start.lock'), () => {
@@ -165,6 +181,7 @@ export function startSession(vault, id) {
       // Persist before invoking legacy guards, so interrupted starts can be resumed.
       writeJson(sessionFile(vault, id), record);
     }
+    shareSemanticCache(vault.path, record.path);
     const message = locked(join(record.path, '.brain/write.lock'), () => bashScript('session.sh', ['--start', 'portable'], record.path, id));
     record.endedAt = null; writeJson(sessionFile(vault, id), record);
     return { ...record, state: 'active', message, env: { BRAIN_ROOT: record.path, BRAIN_SESSION_ID: id } };

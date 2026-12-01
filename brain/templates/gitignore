@@ -18,6 +18,13 @@ graphify-out/.graphify_*
 # doctor:required graphify interpreter cache — per-machine, goes stale when moved
 .graphify_python
 
+# The wiki concept graph's semantic cache (INNOV-471). graphify scans wiki/, so its
+# per-note LLM extractions land in wiki/graphify-out/cache/semantic/. NOT safe to
+# delete: without it the next /brain:save 5c build re-extracts every note. Ignored,
+# so a portable session worktree links the base checkout's copy instead.
+# doctor:required wiki semantic cache — per-machine, costly to rebuild, never delete
+wiki/graphify-out/
+
 # Machine-local state about in-flight brain commands: the wiki/hot.md pin that
 # bin/write-hot.sh compares against, and the session record bin/session.sh writes
 # (--start / --status / --end). Per-checkout and per-session — never shared, and
