@@ -510,7 +510,9 @@ class Sweep(unittest.TestCase):
     def test_unreadable_ps_sweeps_nothing_and_says_so(self):
         empty = json.dumps({"ok": True, "result": {"worktrees": []}})
         for ps in ((0, ""), (0, "orca: not running"), (1, empty),
-                   (0, '{"ok": false, "error": {"code": "runtime_unavailable"}}')):
+                   (0, '{"ok": false, "error": {"code": "runtime_unavailable"}}'),
+                   (0, json.dumps({"ok": True, "result": {"worktrees": [], "truncated": True}})),
+                   (0, json.dumps({"ok": True, "result": {"worktrees": [], "hostScope": {"omittedHostIds": ["box"]}}}))):
             with self.subTest(ps=ps):
                 self.rm, self.ps_out = [], ps
                 issues, out = self.finish({"ABC-1": self.entry(1, "merged", 11)})

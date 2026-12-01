@@ -64,11 +64,13 @@ def reconcile(d):
 def repo_worktrees():
     # name: selectors match every repo Orca manages (status.sh's cross-repo incident), so the
     # sweep reads this repo's own rows (any host) and removes by identity. Raises unless ps answered.
-    r = subprocess.run(['orca', 'worktree', 'ps', '--json'], capture_output=True, text=True)
+    r = subprocess.run(['orca', 'worktree', 'ps', '--limit', '10000', '--json'], capture_output=True, text=True)
     out = r.stdout or ''
     res = json.loads(out[out.index('{'):]) if '{' in out else {}
     if r.returncode or res.get('ok') is False or 'result' not in res:
         raise ValueError(f"exit {r.returncode}: {' '.join(out.split())[-100:] or (r.stderr or '').strip()[-100:]}")
+    if res['result'].get('truncated') or (res['result'].get('hostScope') or {}).get('omittedHostIds'):
+        raise ValueError('partial list (truncated or a host omitted)')   # absent is not gone
     return [w for w in res['result']['worktrees'] if not w.get('isMainWorktree')
             and (w.get('worktreeId') or w.get('id') or '').startswith(REPO + '::')]
 def pr_branch(pr):
