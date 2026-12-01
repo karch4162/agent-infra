@@ -23,38 +23,31 @@ def oj(*args):  # orca --json -> result
 def gh(*args): return sh('gh', *args, cwd=MAIN)
 def load(): return json.load(open(STATE))
 LOCK = STATE + '.lock'
-def pid_alive(pid):
-    if os.name != 'nt':
-        try: os.kill(pid, 0); return True
-        except OSError: return False
-    import ctypes  # os.kill(pid, 0) TERMINATES on Windows; ask the kernel instead
-    k = ctypes.windll.kernel32; h = k.OpenProcess(0x1000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION
-    if not h: return False
-    code = ctypes.c_ulong(); k.GetExitCodeProcess(h, ctypes.byref(code)); k.CloseHandle(h)
-    return code.value == 259   # STILL_ACTIVE
+_lock = None
+def _lock_byte(fh, op):   # msvcrt locks from the current offset: a byte far past the pid text
+    import msvcrt; fh.seek(1 << 20); msvcrt.locking(fh.fileno(), op, 1)
 def take_lock():
     # Killing the bash wrapper orphans this python loop (2026-10-22: two loops on one Run,
-    # the stale one overwrote the state file every tick). One writer per Run, enforced here:
-    # O_EXCL makes the create atomic, so two --resume calls cannot both take it.
-    for _ in range(2):
-        try: fd = os.open(LOCK, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        except FileExistsError:
-            try:
-                with open(LOCK) as f: other = int(f.read().strip() or 0)
-            except (ValueError, OSError): other = 0
-            if other and other != os.getpid() and pid_alive(other):
-                sys.exit(f"another coordinator loop (pid {other}) is alive on {RUN}; kill it first: {LOCK}")
-            # shortcut: an empty lock is read as stale; a rival between create and write loses it
-            try: os.remove(LOCK)
-            except FileNotFoundError: pass
-            continue
-        os.write(fd, str(os.getpid()).encode()); os.close(fd); return
-    sys.exit(f"could not take {LOCK}: another coordinator is starting on {RUN}")
-def drop_lock():   # only our own: never a lock another loop took after a stale takeover
+    # the stale one overwrote the state file every tick). One writer per Run, enforced by an
+    # OS lock (daily_cap.RunLock's scheme): the kernel drops it when the holder dies, so a
+    # crashed loop leaves no stale lock to take over and two --resume calls cannot both win.
+    global _lock
+    fh = open(LOCK, 'a+b')
     try:
-        with open(LOCK) as f: mine = f.read().strip() == str(os.getpid())
-        if mine: os.remove(LOCK)
-    except OSError: pass
+        if os.name == 'nt': _lock_byte(fh, __import__('msvcrt').LK_NBLCK)
+        else: import fcntl; fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        fh.seek(0); other = fh.read(32).decode(errors='replace').strip() or '?'; fh.close()
+        sys.exit(f"another coordinator loop (pid {other}) is alive on {RUN}; kill it first: {LOCK}")
+    fh.seek(0); fh.truncate(); fh.write(str(os.getpid()).encode()); fh.flush()   # for that message
+    _lock = fh
+def drop_lock():   # the file stays: unlocking, not deleting, hands it on
+    global _lock
+    if not _lock: return
+    if os.name == 'nt':
+        try: _lock_byte(_lock, __import__('msvcrt').LK_UNLCK)
+        except OSError: pass
+    _lock.close(); _lock = None
 def reconcile(d):
     # --resume trusts GitHub, not the file: a merge that happened under a lost loop is still a merge.
     for k, v in d['issues'].items():
@@ -70,14 +63,13 @@ def reconcile(d):
             track(k, status=os.environ.get('WAVE_STATE_DONE'), comment=f"wave: held PR #{v['pr']} merged by hand")
 def repo_worktrees():
     # name: selectors match every repo Orca manages (status.sh's cross-repo incident), so the
-    # sweep reads this repo's own local rows and removes by identity. Raises unless ps answered.
+    # sweep reads this repo's own rows (any host) and removes by identity. Raises unless ps answered.
     r = subprocess.run(['orca', 'worktree', 'ps', '--json'], capture_output=True, text=True)
     out = r.stdout or ''
     res = json.loads(out[out.index('{'):]) if '{' in out else {}
     if r.returncode or res.get('ok') is False or 'result' not in res:
         raise ValueError(f"exit {r.returncode}: {' '.join(out.split())[-100:] or (r.stderr or '').strip()[-100:]}")
     return [w for w in res['result']['worktrees'] if not w.get('isMainWorktree')
-            and w.get('hostId', 'local') == 'local'
             and (w.get('worktreeId') or w.get('id') or '').startswith(REPO + '::')]
 def pr_branch(pr):
     try: return json.loads(gh('pr', 'view', str(pr), '--json', 'headRefName') or '{}').get('headRefName') or ''
@@ -85,12 +77,12 @@ def pr_branch(pr):
 def sweep(d):
     """Remove each merged issue's worktree (INNOV-472). The state file says what merged: Orca's
     linkedPR state (status.sh --sweep) lags `gh pr merge`, so that sweep kept the just-merged
-    worktrees. A held PR merged by hand is swept too; a held, open one keeps its checkout for
-    the human. Only a worktree on the PR's own head branch is removed, so a later re-spawn of
+    worktrees. A held PR merged by hand is swept too; a held, open one, or one the worker merged before the gate, keeps its checkout for
+    the human. Only a local worktree on the PR's own head branch is removed, so a later re-spawn of
     the same issue is never taken. A failure stays in the state file (sweepError) until a
     --resume removes it."""
-    todo = [(k, v) for k, v in d['issues'].items()
-            if not v.get('swept') and (v['status'] == 'merged' or v.get('mergedByHand'))]
+    todo = [(k, v) for k, v in d['issues'].items() if not v.get('swept') and (v['status'] == 'merged'
+            or v.get('mergedByHand') and v.get('reason') != SELF_MERGED)]   # never gated: keep it for the human
     if not todo: return
     try:
         if not REPO: raise ValueError('REPO_ID unset')
@@ -106,7 +98,9 @@ def sweep(d):
         branch = (w.get('branch') or '').replace('refs/heads/', '', 1)
         head = pr_branch(v['pr']) if v.get('pr') else ''
         key = (w.get('identity') or {}).get('key')
-        if len(match) > 1: why = f"{len(match)} worktrees named {v['slug']}"
+        away = [w.get('hostId') for w in match if w.get('hostId', 'local') != 'local']
+        if away: why = f"worktree is on host {away[0]}, not this machine"
+        elif len(match) > 1: why = f"{len(match)} worktrees named {v['slug']}"
         elif not head: why = f"could not read PR #{v.get('pr')}'s head branch"
         elif branch != head: why = f"worktree is on {branch or 'no branch'}, PR #{v['pr']} is {head}"
         elif not key: why = 'worktree has no Orca identity'
@@ -137,6 +131,7 @@ def finish(walk):
         d = load(); sweep(d); save(d); report(d, walk)
     finally:
         drop_lock()
+SELF_MERGED = 'PR merged outside the coordinator; never gated'
 def save(d): json.dump(d, open(STATE, 'w'), indent=1)
 def log(*a): print(time.strftime('%H:%M:%S'), *a, flush=True)
 
@@ -293,7 +288,7 @@ def settle(d):
         if pr_merged(pr):
             # merged before the gate passed it (a self-merge, or a human): hold for a person,
             # never walk or sweep it as a clean merge; the ticket keeps the worker's done state
-            v['status'], v['reason'] = 'held', 'PR merged outside the coordinator; never gated'
+            v['status'], v['reason'] = 'held', SELF_MERGED
             gh('pr', 'edit', str(pr), '--add-label', 'wave-held')
             oj('orchestration', 'worker-retain', '--dispatch', v['dispatch'])
             track(k, comment=f"wave: held (PR #{pr}) - {v['reason']}"); continue

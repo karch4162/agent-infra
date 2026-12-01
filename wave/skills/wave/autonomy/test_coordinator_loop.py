@@ -418,7 +418,7 @@ class Sweep(unittest.TestCase):
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
-        self.rm, self.fail = [], {}   # identity -> (exit, stdout) for `orca worktree rm`
+        self.rm, self.rm_fail = [], {}   # identity -> (exit, stdout) for `orca worktree rm`
         self.ps = [wt("r1", "abc-1"), wt("r1", "abc-2"), wt("r1", "abc-9")]
         self.ps_out = None            # (exit, stdout) override for `orca worktree ps`
         self.heads = {"11": "wave/abc-1", "21": "wave/abc-1", "22": "wave/abc-2"}   # PR -> headRefName
@@ -445,7 +445,7 @@ class Sweep(unittest.TestCase):
             return types.SimpleNamespace(returncode=rc, stdout=out, stderr="")
         if args[:3] == ["orca", "worktree", "rm"]:
             self.rm.append(args)
-            rc, out = self.fail.get(args[4], (0, '{"ok": true}'))
+            rc, out = self.rm_fail.get(args[4], (0, '{"ok": true}'))
             return types.SimpleNamespace(returncode=rc, stdout=out, stderr="")
         raise AssertionError(f"unexpected command {args}")
 
@@ -472,7 +472,7 @@ class Sweep(unittest.TestCase):
         self.assertIn("WAVE run_1: merged 1 (ABC-1 #11)", out)
         self.assertIn("walk: skipped (no .claude/wave/walk.sh)", out)   # no walk.sh: still swept
         self.assertNotIn("NOT SWEPT", out)
-        self.assertFalse(os.path.exists(cl.LOCK))
+        self.assertIsNone(cl._lock)          # finish released the lock
 
     def test_another_repos_worktree_with_the_same_name_is_never_touched(self):
         self.ps = [wt("other", "abc-1"), wt("r1", "abc-1", main=True)]
@@ -480,10 +480,12 @@ class Sweep(unittest.TestCase):
         self.assertEqual(self.rm, [])
         self.assertTrue(issues["ABC-1"]["swept"])   # ps answered, none of this repo's: already gone
 
-    def test_a_row_on_another_host_is_not_this_checkout(self):
+    def test_a_row_on_another_host_is_kept_and_named_not_latched_swept(self):
         self.ps = [wt("r1", "abc-1", host="paired-box")]
-        self.finish({"ABC-1": self.entry(1, "merged", 11)})
+        issues, out = self.finish({"ABC-1": self.entry(1, "merged", 11)})
         self.assertEqual(self.rm, [])
+        self.assertNotIn("swept", issues["ABC-1"])
+        self.assertIn("NOT SWEPT 1: ABC-1 (worktree is on host paired-box, not this machine)", out)
 
     def test_a_respawned_worktree_on_another_branch_is_kept_and_named(self):
         # the old checkout went by hand and the issue was spawned again: same name, no PR yet
@@ -517,18 +519,18 @@ class Sweep(unittest.TestCase):
                 self.assertIn("NOT SWEPT 1: ABC-1 (orca worktree ps unreadable", out)
 
     def test_failed_removal_is_named_in_the_wave_line_and_retried_on_resume(self):
-        self.fail["identity:r1-abc-1"] = (1, 'crashpad noise\n{"ok": false, "error": {"code": "worktree_busy"}}')
+        self.rm_fail["identity:r1-abc-1"] = (1, 'crashpad noise\n{"ok": false, "error": {"code": "worktree_busy"}}')
         issues, out = self.finish({"ABC-1": self.entry(1, "merged", 11)})
         self.assertIn("NOT SWEPT 1: ABC-1 (worktree_busy)", out)
         self.assertNotIn("swept", issues["ABC-1"])
-        del self.fail["identity:r1-abc-1"]
+        del self.rm_fail["identity:r1-abc-1"]
         issues, out = self.finish(issues)          # --resume: the next finish retries it
         self.assertEqual(len(self.rm), 2)
         self.assertTrue(issues["ABC-1"]["swept"])
         self.assertNotIn("NOT SWEPT", out)
 
     def test_failure_without_json_still_names_a_reason(self):
-        self.fail["identity:r1-abc-1"] = (2, "")
+        self.rm_fail["identity:r1-abc-1"] = (2, "")
         _, out = self.finish({"ABC-1": self.entry(1, "merged", 11)})
         self.assertIn("NOT SWEPT 1: ABC-1 (exit 2)", out)
 
@@ -545,25 +547,37 @@ class Sweep(unittest.TestCase):
         self.finish({"ABC-1": self.entry(1, "merged", 11, swept=True), "ABC-2": self.entry(2, "running", None)})
         self.assertEqual(self.rm, [])
 
+    def test_resume_keeps_a_self_merged_held_prs_worktree(self):
+        # the worker's PR merged before the gate ran: held, never gated, the human reads it first
+        held = self.entry(1, "held", 21, reason="PR merged outside the coordinator; never gated")
+        d = {"run": "run_1", "issues": {"ABC-1": held}}
+        with mock.patch.dict(os.environ, {"WAVE_STATE_DONE": "Done"}):
+            cl.reconcile(d)
+        issues, out = self.finish(d["issues"])
+        self.assertEqual(self.rm, [])
+        self.assertNotIn("swept", issues["ABC-1"])
+        self.assertNotIn("NOT SWEPT", out)
+
+    def hold_lock_elsewhere(self):
+        # a second handle conflicts like a second process: msvcrt locks are per handle, flock per open file
+        cl.take_lock(); other, cl._lock = cl._lock, None
+        self.addCleanup(other.close)
+        return other
+
     def test_finish_refuses_while_another_loop_holds_the_lock(self):
-        Path(cl.LOCK).write_text("4242")
-        with mock.patch.object(cl, "pid_alive", lambda pid: True), self.assertRaises(SystemExit):
+        self.hold_lock_elsewhere()
+        with self.assertRaises(SystemExit) as e:
             self.finish({"ABC-1": self.entry(1, "merged", 11)})
         self.assertEqual(self.rm, [])
-        self.assertEqual(Path(cl.LOCK).read_text(), "4242")   # the live loop keeps its lock
+        self.assertIn(f"pid {os.getpid()}", str(e.exception))   # names the live holder
 
-    def test_a_stale_lock_is_taken_over_and_only_our_own_is_dropped(self):
-        Path(cl.LOCK).write_text("4242")
-        with mock.patch.object(cl, "pid_alive", lambda pid: False):
-            cl.take_lock()
+    def test_a_dead_loops_lock_file_is_no_lock_and_drop_hands_it_on(self):
+        Path(cl.LOCK).write_text("4242")    # crashed loop: its file stays, its OS lock went with it
+        cl.take_lock()
         self.assertEqual(Path(cl.LOCK).read_text(), str(os.getpid()))
-        Path(cl.LOCK).write_text("777")      # another loop took it after us
         cl.drop_lock()
+        cl.take_lock(); cl.drop_lock()      # released: the next loop takes it
         self.assertTrue(Path(cl.LOCK).exists())
-        Path(cl.LOCK).write_text(str(os.getpid()))
-        cl.drop_lock()
-        self.assertFalse(Path(cl.LOCK).exists())
-
 
 def wt(repo, name, main=False, branch=None, host="local"):
     return {"worktreeId": f"{repo}::/w/{name}", "displayName": name, "isMainWorktree": main, "hostId": host,
