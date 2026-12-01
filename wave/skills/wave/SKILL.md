@@ -284,6 +284,17 @@ held PR's once `--resume` finds it merged by hand. It keeps held, open ones and 
 self-merged (never gated) one for you to read. A worktree that will not go, or is on
 another host, is named in the WAVE line as `NOT SWEPT` (INNOV-472).
 
+**STOP mid-wave (INNOV-454).** The control folder's `STOP` file (`WAVE_CONTROL_DIR`, default
+`~/Projects/wave-control`; the name is `STOP_FILE` in its `config.env`) is the wave's kill
+switch with a safe point. While it exists `spawn.sh` and the tick start no worker (`python
+autonomy/wave_run.py stop-check` exits 3). A running worker, Orca or direct, finishes its
+current step: `worker_step_commit.py` commits it, sees `STOP`, pushes the branch and prints
+`STOP: stopped by STOP after step <name>; branch <branch> pushed`. The worker posts that on
+the ticket, opens no PR, leaves the ticket In Progress and ends; a supervised one sends
+`worker_done --outcome failed` with that line. The coordinator holds it as `stopped by
+STOP` (comment only, no status move) and the tick as `done_held`; the worktree is kept.
+Removing `STOP` does not resume them: a later explicit run picks the branch up.
+
 The ticket follows the PR through the tick's tracker adapter (`jira_tracker.tracker_for`,
 by `WAVE_TRACKER`; INNOV-463): a held PR moves its ticket back to `WAVE_STATE_HELD` (default
 `WAVE_STATE_START`) with a comment giving the reason and PR, and a merge comments the PR

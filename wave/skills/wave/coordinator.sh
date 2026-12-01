@@ -20,6 +20,8 @@
 # Known limits (v1): a worker that dies without worker_done leaves the loop waiting
 # (resolve it with worker-stop/abandon per the Orca recovery reference, then --resume);
 # an issue held on a question stays held after the human answers (merge it by hand).
+# STOP (INNOV-454): spawn.sh refuses while the control folder's STOP file exists, and a
+# worker that ended on it at a step boundary is held as "stopped by STOP", ticket untouched.
 # Bash 3.2-safe: every map lives in the state JSON, handled by python.
 set -uo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"

@@ -100,10 +100,8 @@ if [ "$WAVE_RUNTIME" = direct ]; then
    overwrite if present). Its first line is TIER: $TIER, or TIER: $TIER -> <tier you escalated to> - <why>.
    The marker lines are the same ones as the PR body block in step 5.
    If you did NOT look at a rendered surface this diff affects, say so on its own line
-   as: NOT VERIFIED IN BROWSER: <route>   (the human's verification pass greps for it).
-   After each completed step also run:
-     $WAVE_PY \"$WAVE_HOME_NATIVE/autonomy/worker_step_commit.py\" \"\$PWD\" $ISSUE <plan|implement|test|review-fix>
-   (one commit per step; it is also your heartbeat)."
+   as: NOT VERIFIED IN BROWSER: <route>   (the human's verification pass greps for it)."
+  STOP_RECORD="write that line to $RUN_DIR_NATIVE/summary.md,"
 else
   SUMMARY_STEP="   orca worktree set --worktree active --comment \"<what changed, what is shaky, anything you skipped>\"
    Its first line is TIER: $TIER, or TIER: $TIER -> <tier you escalated to> - <why>.
@@ -111,9 +109,14 @@ else
    If you did NOT look at a rendered surface this diff affects, say so on its own line
    as: NOT VERIFIED IN BROWSER: <route>   (the human's verification pass greps for it).
    orca worktree set --worktree active --workspace-status in-review"
+  STOP_RECORD="put that line in the worktree comment (orca worktree set --worktree active --comment),"
 fi
 SUPERVISED_END=""
+SUPERVISED_STOP=""
 if [ -n "${WAVE_RUN:-}" ]; then
+  SUPERVISED_STOP=", then send worker_done exactly once
+   with --outcome failed and that line as the --body (the coordinator holds a body
+   containing \"stopped by STOP\" as stopped, not failed)"
   SUPERVISED_END="   You are a dispatched worker in a supervised wave. After the DONE line, send
    worker_done exactly once, per your preamble: --outcome succeeded with PR #<n> in
    the summary when a PR is open; --outcome failed with one sentence why when it is
@@ -126,6 +129,13 @@ PROMPT="WAVE WORKER (round $ROUND; tier $TIER; successor opt-in).
 1. /brain:resume, then take $TRACKER_NAME issue $ISSUE. $TRACKER_CLAIM
 ${PLAN_STEP}2. Work it per CLAUDE.md: TDD, surgical diff, root cause not symptom (grep every
    caller before you edit).
+   After each completed step (plan, implement, test, review-fix) run:
+     $WAVE_PY \"$WAVE_HOME_NATIVE/autonomy/worker_step_commit.py\" \"\$PWD\" $ISSUE <plan|implement|test|review-fix>
+   (one commit per step; it is also your heartbeat). If it prints a line starting
+   STOP:, the human pulled the wave's kill switch (INNOV-454): your step is committed and
+   the branch pushed. Do not start the next step, open no PR, and leave the issue's
+   status as it is. Post the text after STOP: as a comment on the issue,
+   $STOP_RECORD print \"DONE - $ISSUE - STOPPED\"${SUPERVISED_STOP}, and end.
 3. Siblings are running in other worktrees of this repo right now. Do not touch
    shared state outside your worktree (databases, services, global config). If
    verifying the issue genuinely needs that, skip the verification and say so in
@@ -210,6 +220,14 @@ $WAVE_NOTES"
 fi
 
 if [ -n "${DRY_RUN:-}" ]; then echo "$PROMPT"; exit 0; fi
+
+# The kill switch (INNOV-454): no new worker while the control folder's STOP file exists.
+# Every spawn but the tick's goes through here; the tick checks it itself.
+# Windows python cannot read a Git Bash path (/c/..., /tmp/...): hand it the native one.
+CONTROL="${WAVE_CONTROL_DIR:+$(cygpath -m "$WAVE_CONTROL_DIR" 2>/dev/null || echo "$WAVE_CONTROL_DIR")}"
+STOP_RC=0
+"$WAVE_PY" "$WAVE_HOME_NATIVE/autonomy/wave_run.py" stop-check ${CONTROL:+--control "$CONTROL"} >/dev/null 2>&1 || STOP_RC=$?
+[ "$STOP_RC" -ne 3 ] || { echo "wave: STOP file present in the control folder; not spawning $ISSUE (python wave_run.py stop-check)" >&2; exit 1; }
 
 if [ "$WAVE_RUNTIME" = direct ]; then
   [ -z "${WAVE_RUN:-}" ] || { echo "wave: WAVE_RUN (supervised Orca Run) needs WAVE_RUNTIME=orca; the direct runtime is driven by autonomy_tick.py" >&2; exit 1; }

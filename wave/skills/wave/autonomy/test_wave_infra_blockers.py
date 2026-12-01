@@ -17,6 +17,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import os  # noqa: E402
+# The STOP kill switch lives in a machine-wide control folder; never read the real one (INNOV-454).
+os.environ["WAVE_CONTROL_DIR"] = tempfile.mkdtemp(prefix="wave-control-")
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import aggregate_wave_report  # noqa: E402
@@ -167,6 +171,78 @@ class HeartbeatWithoutEnv(unittest.TestCase):
                 status.write_text("{not json", encoding="utf-8")
                 worker_step_commit.heartbeat("test", None, worktree=str(wt), ticket_id="86bcabc")
                 self.assertEqual(status.read_text(encoding="utf-8"), "{not json")
+
+
+class StopSafePoint(unittest.TestCase):
+    """INNOV-454: STOP ends a worker at its next step boundary: the step is committed, the branch
+    pushed, and the worker gets the line it posts on the ticket. No STOP, no change."""
+
+    def setUp(self):
+        import worker_step_commit
+
+        self.wsc = worker_step_commit
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self.git = lambda cwd, *a: subprocess.run(["git", *a], cwd=cwd, check=True, capture_output=True, text=True)
+        self.origin, self.wt, self.control = root / "origin.git", root / "wt", root / "control"
+        self.control.mkdir()
+        self.git(root, "init", "-q", "--bare", str(self.origin))
+        self.git(root, "init", "-q", "-b", "wave/abc-7", str(self.wt))
+        for k, v in (("user.email", "t@x"), ("user.name", "t")):
+            self.git(self.wt, "config", k, v)
+        self.git(self.wt, "remote", "add", "origin", str(self.origin))
+        self.git(self.wt, "commit", "-q", "--allow-empty", "-m", "base")
+        env = mock.patch.dict("os.environ", {"WAVE_CONTROL_DIR": str(self.control), "WAVE_RUN_DIR": ""})
+        env.start(); self.addCleanup(env.stop)
+
+    def step(self, step="implement"):
+        (self.wt / f"{step}.txt").write_text(step, encoding="utf-8")
+        return self.wsc.commit_step(str(self.wt), step, "ABC-7")
+
+    def remote_head(self):
+        return subprocess.run(["git", "rev-parse", "-q", "--verify", "refs/heads/wave/abc-7"], cwd=self.origin,
+                              capture_output=True, text=True).stdout.strip()
+
+    def test_no_stop_file_commits_and_continues(self):
+        out = self.step()
+        self.assertTrue(out["committed"])
+        self.assertNotIn("stop", out)
+        self.assertEqual(self.remote_head(), "")   # nothing pushed: STOP is the only thing that pushes here
+
+    def test_stop_after_a_step_commits_pushes_and_names_the_step(self):
+        (self.control / "STOP").write_text("", encoding="utf-8")
+        out = self.step("test")
+        self.assertTrue(out["committed"])
+        self.assertEqual(out["stop"], "stopped by STOP after step test; branch wave/abc-7 pushed")
+        self.assertEqual(self.remote_head(), out["sha"])
+
+    def test_stop_is_seen_on_a_step_with_nothing_to_commit(self):
+        (self.control / "STOP").write_text("", encoding="utf-8")
+        out = self.wsc.commit_step(str(self.wt), "review-fix", "ABC-7")
+        self.assertFalse(out["committed"])
+        self.assertIn("stopped by STOP after step review-fix", out["stop"])
+
+    def test_stop_file_name_comes_from_the_control_config(self):
+        (self.control / "config.env").write_text("STOP_FILE=HALT\n", encoding="utf-8")
+        (self.control / "STOP").write_text("", encoding="utf-8")
+        self.assertNotIn("stop", self.step("plan"))
+        (self.control / "HALT").write_text("", encoding="utf-8")
+        self.assertIn("stop", self.step("implement"))
+
+    def test_a_failed_push_is_said_not_hidden(self):
+        self.git(self.wt, "remote", "remove", "origin")
+        (self.control / "STOP").write_text("", encoding="utf-8")
+        out = self.step()
+        self.assertIn("branch wave/abc-7 NOT pushed (", out["stop"])
+
+    def test_cli_prints_the_stop_line_the_worker_keys_on(self):
+        (self.control / "STOP").write_text("", encoding="utf-8")
+        (self.wt / "x.txt").write_text("x", encoding="utf-8")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertEqual(self.wsc.main([str(self.wt), "ABC-7", "implement"]), 0)
+        self.assertIn("\nSTOP: stopped by STOP after step implement; branch wave/abc-7 pushed", buf.getvalue())
 
 
 class SyncBaseBeforeCloseout(unittest.TestCase):

@@ -17,6 +17,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+# The STOP kill switch lives in a machine-wide control folder; never read the real one (INNOV-454).
+os.environ["WAVE_CONTROL_DIR"] = tempfile.mkdtemp(prefix="wave-control-")
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import auto_merge
@@ -1229,6 +1232,47 @@ class Phase1Fixes(unittest.TestCase):
             with mock.patch.object(autonomy_tick, "run_watch", fake_watch), self.assertRaises(RuntimeError):
                 tick.spawn(None)
         self.assertEqual(seen["trigger"], "owner")
+
+    def test_tick_starts_no_worker_while_stop_exists(self):
+        # INNOV-454: a tick run outside wave_run (the /wave autonomy tick) honours the kill switch too
+        import autonomy_tick
+        with tempfile.TemporaryDirectory() as td:
+            control = Path(td) / "control"
+            control.mkdir()
+            (Path(td) / ".claude" / "wave").mkdir(parents=True)
+            (Path(td) / ".claude" / "wave" / "config.env").write_text("WAVE_TRACKER=jira\n", encoding="utf-8")
+            watched = []
+
+            def watch(**kw):
+                watched.append(kw)
+                raise RuntimeError("picked")
+
+            with mock.patch.dict(os.environ, {"WAVE_CONTROL_DIR": str(control)}), \
+                    mock.patch.object(autonomy_tick, "run_watch", watch):
+                tick = autonomy_tick.Tick(repo=Path(td), execute=False, log=lambda m: None)
+                with self.assertRaises(RuntimeError):   # no STOP: the picker runs
+                    tick.spawn(None)
+                (control / "STOP").write_text("", encoding="utf-8")
+                tick.spawn(None)
+            self.assertEqual(len(watched), 1)
+            self.assertTrue(any("STOP file present" in n for n in tick.report["notices"]), tick.report["notices"])
+
+    def test_worker_that_ended_on_stop_is_held_as_stopped(self):
+        import autonomy_tick
+        for text, why in (("stopped by STOP after step test; branch wave/ent-1 pushed\n", "stopped by STOP"),
+                          ("DONE - ENT-1 - NO PR (review NO)\n", "worker ended with NO PR (see summary.md)")):
+            with self.subTest(why=why), tempfile.TemporaryDirectory() as td:
+                runs = Path(td) / ".claude" / "wave" / "runs"
+                (runs / "ent-1").mkdir(parents=True)
+                (runs.parent / "config.env").write_text("WAVE_TRACKER=jira\n", encoding="utf-8")
+                (runs / "ent-1" / "status.json").write_text(json.dumps(
+                    {"ticket_id": "ENT-1", "state": "exited", "branch": "wave/ent-1"}), encoding="utf-8")
+                (runs / "ent-1" / "summary.md").write_text(text, encoding="utf-8")
+                tick = autonomy_tick.Tick(repo=Path(td), execute=True, log=lambda m: None)
+                with mock.patch.object(tick, "find_pr", lambda b: None), mock.patch.object(tick, "track", lambda *a, **k: None):
+                    tick.reconcile()
+                st = json.loads((runs / "ent-1" / "status.json").read_text(encoding="utf-8"))
+                self.assertEqual((st["state"], st["hold_reason"]), ("done_held", why))
 
     def test_codex_implements_every_nth_start_of_the_day(self):
         with tempfile.TemporaryDirectory() as td:

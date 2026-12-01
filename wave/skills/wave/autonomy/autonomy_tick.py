@@ -51,6 +51,7 @@ from daily_cap import ET, RunLock, record_start  # noqa: E402
 from grok_challenge import run_grok_challenge  # noqa: E402
 from model_roles import AGENT_MODEL, role_models  # noqa: E402
 from plan_step import run_plan_loop, write_plan_artifacts  # noqa: E402
+from wave_run import stop_file  # noqa: E402
 from worker_runtime import DirectWorkerRuntime, OrcaWorkerRuntime, WorkerError, codex_inherits_all, orca_worker_state, _orca, build_claude_reviewer_cmd, build_codex_reviewer_cmd, _resolve_agent_bin, pid_alive  # noqa: E402
 
 LIVE = {"running", "starting"}
@@ -334,7 +335,10 @@ class Tick:
                 else:
                     summary = (path.parent / "summary.md")
                     why = "worker exited without a PR"
-                    if summary.exists() and "NO PR" in summary.read_text(encoding="utf-8", errors="replace"):
+                    text = summary.read_text(encoding="utf-8", errors="replace") if summary.exists() else ""
+                    if "stopped by STOP" in text:   # parked at a step boundary, branch pushed (INNOV-454)
+                        why = "stopped by STOP"
+                    elif "NO PR" in text:
                         why = "worker ended with NO PR (see summary.md)"
                     st.update(state="done_held", hold_reason=why)
                     self.ev(ticket, "held", reason=why)
@@ -478,6 +482,9 @@ class Tick:
         return review
 
     def spawn(self, lock: RunLock) -> None:
+        if stop_file().exists():   # a tick run outside wave_run must honour the kill switch too (INNOV-454)
+            self.notice(f"STOP file present ({stop_file()}): no new workers")
+            return
         # wave_run passes the firing's trigger; only "owner" lifts the scheduled limits.
         trigger = "owner" if os.environ.get("WAVE_TRIGGER") == "owner" else "scheduled"
         rep = run_watch(wave_dir=self.wave_dir, dry_run=not self.execute, execute=self.execute,
