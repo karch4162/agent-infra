@@ -300,6 +300,8 @@ def settle(d):
             track(k, comment=f"wave: held (PR #{pr}) - {v['reason']}"); continue
         verdict = gate(pr)
         log(k, f'PR #{pr}', verdict)
+        if verdict == 'MERGE' and v.get('walked') and pr_head(pr) != v.get('walkedHead'):
+            verdict = 'HOLD: head moved after the pre-merge walk (a push or rebase); walk it again'
         lines = walk_lines(pr) if verdict == 'MERGE' and not v.get('walked') else []
         if lines:
             # asks for a walk: merge only after a clean pre-merge walk (INNOV-473). Retained so
@@ -366,21 +368,26 @@ def walk_enabled(): return bool(WALK_SH) and os.path.isfile(WALK_SH)
 def walk_lines(pr):
     """The PR body's NOT VERIFIED IN BROWSER / MIGRATION: yes lines; [] in a repo with no walk.sh."""
     if not walk_enabled(): return []
-    try: body = json.loads(gh('pr', 'view', str(pr), '--json', 'body') or '{}').get('body') or ''
-    except ValueError: return [f'{WALK_PREFIX} (PR #{pr} body unreadable)']   # never merge unwalked on a read error
+    unread = [f'{WALK_PREFIX} (PR #{pr} body unreadable)']   # never merge unwalked on a read error
+    out = gh('pr', 'view', str(pr), '--json', 'body')
+    try: body = json.loads(out)['body'] or ''
+    except (ValueError, KeyError, TypeError): return unread
     return [l.strip() for l in body.splitlines() if l.strip().startswith((WALK_PREFIX, 'MIGRATION: yes'))]
 def route_of(line): return line[len(WALK_PREFIX):].strip() if line.startswith(WALK_PREFIX) else line.strip()
+def pr_head(pr):
+    try: return json.loads(gh('pr', 'view', str(pr), '--json', 'headRefOid') or '{}').get('headRefOid') or ''
+    except ValueError: return ''
 def git(*a, cwd=None): return subprocess.run(['git', *a], capture_output=True, text=True, cwd=cwd or MAIN)
 
 def build_integration(prs):
     """Merge each PR's head onto origin/<base>, in order, on the local branch wave/integrate-<run>.
-    Returns (branch or None, included PRs, {pr: why left out}). INNOV-442 can run integrated CI on
+    Returns (branch or None, {included pr: head sha walked}, {pr: why left out}). INNOV-442 can run integrated CI on
     the same branch. Built in a throwaway worktree: the main checkout never moves."""
     branch = f"wave/integrate-{RUN.replace('run_', '', 1)}"
     tmp = tempfile.mkdtemp(prefix='wave-integrate-')
     if git('fetch', 'origin', BASE).returncode or git('worktree', 'add', '-f', '-B', branch, tmp, f'origin/{BASE}').returncode:
         shutil.rmtree(tmp, ignore_errors=True); return None, [], {}
-    included, left = [], {}
+    included, left = {}, {}
     try:
         for pr in prs:
             if git('fetch', 'origin', f'pull/{pr}/head', cwd=tmp).returncode:
@@ -390,7 +397,7 @@ def build_integration(prs):
                 git('merge', '--abort', cwd=tmp)
                 left[pr] = f"it does not merge cleanly onto {branch} (with PRs {', '.join(f'#{p}' for p in included) or 'none'}): " \
                            + (', '.join(paths) or 'no conflicting path reported'); continue
-            included.append(pr)
+            included[pr] = git('rev-parse', 'FETCH_HEAD', cwd=tmp).stdout.strip()
     finally:
         git('worktree', 'remove', '--force', tmp); shutil.rmtree(tmp, ignore_errors=True)
     return branch, included, left
@@ -435,28 +442,31 @@ def walk_verdicts(summary, routes):
 
 def attribute(route, candidates, issues):
     """Re-walk one route on each candidate PR's own worktree, one after another. Returns the PRs
-    where it reproduced (or could not be re-walked); every candidate when it reproduced on none."""
-    hit = []
+    where it reproduced, plus those that could not be re-walked; every candidate when it
+    reproduced on none (a sibling's OK alone never clears an unexplained finding)."""
+    hit, unwalked = [], []
     try: wts = repo_worktrees() if REPO else []
     except (ValueError, KeyError, TypeError): wts = []
     for pr in candidates:
         k, v = issues[pr]
         w = [w for w in wts if w.get('displayName') == v['slug'] and w.get('hostId', 'local') == 'local']
         key = (w[0].get('identity') or {}).get('key') if len(w) == 1 else None
-        if not key: hit.append(pr); continue   # its branch cannot be walked alone: not cleared
+        if not key: unwalked.append(pr); continue   # its branch cannot be walked alone: not cleared
         name = f"walk-{time.strftime('%Y-%m-%d')}-{v['slug']}"
         outcome, summary = run_walker(name, f'PR #{pr}: {WALK_PREFIX} {route}', ['--worktree', f'identity:{key}'],
                                       f"you are walking only PR #{pr}'s own branch, to attribute a finding")
-        if outcome != 'succeeded' or walk_verdicts(summary, [route])[0][route][0] != 'ok': hit.append(pr)
-    return hit or list(candidates)
+        kind = walk_verdicts(summary, [route])[0][route][0] if outcome == 'succeeded' else 'not walked'
+        (hit if kind == 'finding' else unwalked if kind != 'ok' else []).append(pr)
+    return hit + unwalked if hit else list(candidates)
 
-def walk_hold(k, v, reason, note, review=False):
+def walk_hold(d, k, v, reason, note, review=False):
     pr = str(v['pr'])
     if not review or subprocess.run(['gh', 'pr', 'review', pr, '--comment', '--body', note], cwd=MAIN, capture_output=True).returncode:
         gh('pr', 'comment', pr, '--body', note)
     v['status'], v['reason'] = 'held', reason[:200]
     gh('pr', 'edit', pr, '--add-label', 'wave-held')   # retained when it was parked for the walk
     log(k, '->', v['status'], v['reason']); track_hold(k, v)
+    save(d)   # a crash before the walk ends must not walk (and merge) a PR already held on GitHub
 
 def walk_phase(d):
     """Walk the PRs parked in 'walk', then put the clean ones back to 'done' (walked) for settle to
@@ -466,12 +476,12 @@ def walk_phase(d):
     branch, included, left = build_integration(sorted(issues))
     if not branch:
         for k, v in issues.values():
-            walk_hold(k, v, 'pre-merge walk BLOCKED: integration branch not built',
+            walk_hold(d, k, v, 'pre-merge walk BLOCKED: integration branch not built',
                       f'wave: held. The integration branch for the pre-merge walk could not be built from origin/{BASE}; this PR asked for a walk and is never merged unwalked.')
         return 'BLOCKED - integration branch not built'
     for pr, why in left.items():
         k, v = issues[pr]
-        walk_hold(k, v, f'pre-merge walk: {why}', f'wave: held before the pre-merge walk: {why}. Rebase onto {BASE} and the next wave walks it.')
+        walk_hold(d, k, v, f'pre-merge walk: {why}', f'wave: held before the pre-merge walk: {why}. Rebase onto {BASE} and the next wave walks it.')
     if not included: return f'walked nothing; {len(left)} PR(s) did not merge onto {branch}'
     routes, checklist = {}, []
     for pr in included:
@@ -484,7 +494,7 @@ def walk_phase(d):
     if outcome != 'succeeded':
         for pr in included:
             k, v = issues[pr]
-            walk_hold(k, v, 'pre-merge walk BLOCKED: ' + (summary.strip().splitlines() or ['?'])[0],
+            walk_hold(d, k, v, 'pre-merge walk BLOCKED: ' + (summary.strip().splitlines() or ['?'])[0],
                       f'wave: held. The pre-merge walk on {branch} did not complete, and a PR that asked for a walk is never merged unwalked.\n\n{summary[:1500]}')
         return f"BLOCKED on {branch}: {(summary.strip().splitlines() or ['?'])[0][:200]}"
     got, stray = walk_verdicts(summary, list(routes))
@@ -499,13 +509,13 @@ def walk_phase(d):
     for pr in included:
         k, v = issues[pr]
         if pr in held:
-            walk_hold(k, v, 'pre-merge walk: ' + held[pr][0],
+            walk_hold(d, k, v, 'pre-merge walk: ' + held[pr][0],
                       f'wave: pre-merge walk on {branch} (held; fix on this branch, by a worker redispatch or by hand):\n\n'
                       + '\n'.join(held[pr]), review=True)
         else:
             gh('pr', 'comment', str(pr), '--body', f'wave: walked {len(routes)} routes on the integration branch {branch}, 0 findings'
                + (' on the routes this PR listed' if held else ''))
-            v.update(status='done', walked=True, doneAt=time.time())   # a fresh PENDING clock for settle
+            v.update(status='done', walked=True, walkedHead=included[pr], doneAt=time.time())   # a fresh PENDING clock for settle
     return f'walked {len(routes)} routes on {branch}: {len(included) - len(held)} clean, {len(held)} held on findings'
 
 def walk():

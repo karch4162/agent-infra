@@ -286,7 +286,8 @@ re-walked alone on each candidate's own worktree, and the PRs it reproduces on a
 (all candidates, when it reproduces on none). A route the walker did not report, a
 BLOCKED walk or a walker that never reports holds every PR it covers: a PR that asked
 for a walk is never merged unwalked. The clean ones get a "walked N routes, 0 findings"
-comment, go back through the gate and merge (with the one rebase on a conflict). Then
+comment and go back through the gate, which merges only the head the walk saw: a push
+or rebase after the walk holds the PR to be walked again. Then
 the coordinator fast-forwards the main checkout, comments each merged PR with its
 `cost.sh` split, sweeps merged worktrees, and prints one `WAVE ... merged N; held M; walk: ...`
 line. PRs held by the gate are not walked this wave. The sweep reads the run's state file, not Orca's

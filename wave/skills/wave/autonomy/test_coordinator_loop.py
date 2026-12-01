@@ -596,7 +596,10 @@ class WalkPhase(unittest.TestCase):
         self.summaries = {}        # walker worktree place ("integration" or identity key) -> (outcome, body)
         self.started, self.gh_calls, self.git_calls, self.tracked, self.ran = [], [], [], [], []
         self.conflict = set()      # PRs whose merge onto the integration branch conflicts
-        for target in (mock.patch.object(cl, "WALK_SH", str(walk_sh)),
+        self.heads = {}            # PR -> headRefOid override (default sha<PR>, what was walked)
+        self.bodies = dict(self.BODIES)
+        for target in (mock.patch.object(cl, "STATE", str(self.tmp / "state.json")),
+                       mock.patch.object(cl, "LOCK", str(self.tmp / "state.json.lock")),mock.patch.object(cl, "WALK_SH", str(walk_sh)),
                        mock.patch.object(cl, "RUN", "run_abc"),
                        mock.patch.object(cl, "BASE", "main"),
                        mock.patch.object(cl, "REPO", "r1"),
@@ -620,7 +623,10 @@ class WalkPhase(unittest.TestCase):
     def fake_gh(self, *args):
         self.gh_calls.append(args)
         if args[:2] == ("pr", "view") and "body" in args:
-            return json.dumps({"body": self.BODIES[int(args[2])]})
+            body = self.bodies[int(args[2])]
+            return "" if body is None else json.dumps({"body": body})
+        if args[:2] == ("pr", "view") and "headRefOid" in args:
+            return json.dumps({"headRefOid": self.heads.get(int(args[2]), f"sha{args[2]}")})
         if args[:2] == ("pr", "view") and "state" in args:
             return json.dumps({"state": "OPEN"})
         return ""
@@ -634,6 +640,8 @@ class WalkPhase(unittest.TestCase):
             rc = 1
         if args[0] == "diff":
             out = "app/page.tsx\n"
+        if args[0] == "rev-parse":
+            out = f"sha{self.fetched}\n"
         return types.SimpleNamespace(returncode=rc, stdout=out, stderr="")
 
     def fake_oj(self, *args):
@@ -776,9 +784,42 @@ class WalkPhase(unittest.TestCase):
         self.assertIn(("merge", "--abort"), [a[:2] for a in self.git_calls])
         self.assertNotIn("PR #13", self.started[0][1])
 
+    def test_head_moved_after_the_walk_is_held_not_merged(self):
+        # a push, or the CONFLICT rebase, after the walk: what lands would not be what was walked
+        d = self.gated(12)
+        self.summaries["integration"] = ("succeeded", "OK: /admin/users")
+        cl.walk_phase(d)
+        self.assertEqual(d["issues"]["ABC-12"]["walkedHead"], "sha12")
+        self.heads[12] = "sha-rebased"
+        self.assertEqual(self.settle(d), {"ABC-12": "held"})
+        self.assertIn("head moved", d["issues"]["ABC-12"]["reason"])
+
+    def test_unreadable_body_parks_the_pr_for_a_walk(self):
+        self.bodies[14] = None                                 # gh failed: empty stdout
+        self.assertEqual(self.settle(self.state(14)), {"ABC-14": "walk"})
+
+    def test_a_blocked_rewalk_never_lets_an_ok_sibling_clear_an_unexplained_finding(self):
+        d = self.gated(12, 13)
+        self.summaries["integration"] = ("succeeded", "OK: /orgs\nFINDING: /admin/users - save; observed: 403; expected: saved")
+        self.summaries["r1-abc-12"] = ("failed", "DONE - WALK - BLOCKED - db:reset: refused")
+        self.summaries["r1-abc-13"] = ("succeeded", "OK: /admin/users")
+        cl.walk_phase(d)
+        self.assertEqual({v["status"] for v in d["issues"].values()}, {"held"})
+
+    def test_a_hold_is_saved_before_the_walker_starts(self):
+        d = self.gated(12, 13)
+        self.conflict = {12}
+        seen = []
+
+        def walker(*a):
+            seen.append(cl.load()["issues"]["ABC-12"]["status"])
+            return "succeeded", "OK: /orgs\nOK: /admin/users"
+        with mock.patch.object(cl, "run_walker", walker):
+            cl.walk_phase(d)
+        self.assertEqual(seen, ["held"])
+        self.assertEqual(d["issues"]["ABC-13"]["status"], "done")
+
     def test_walk_records_the_result_and_restarts_the_database_only_after_a_walker(self):
-        cl.STATE = str(self.tmp / "state.json"); cl.LOCK = cl.STATE + ".lock"
-        self.addCleanup(lambda: setattr(cl, "STATE", "")); self.addCleanup(lambda: setattr(cl, "LOCK", ".lock"))
         cl.save(self.state(14))
         cl.walk()
         self.assertNotIn("npm run db:start", self.ran)
