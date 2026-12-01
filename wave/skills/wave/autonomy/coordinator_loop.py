@@ -1,13 +1,15 @@
 """The supervised wave's wait / gate / merge loop (SPO-640), run by coordinator.sh.
 
 Lifted out of coordinator.sh's inline heredoc (INNOV-463) so its settle paths can be
-driven by a test. coordinator.sh owns spawn and the walk; `--finish` sweeps and reports
-(INNOV-472). This file only moves data between orca, gh and the state file. Importing it has no side effects:
+driven by a test. coordinator.sh owns spawn; `--walk` walks the gated PRs on one
+integration branch before they merge (INNOV-473); `--finish` sweeps and reports
+(INNOV-472). This file only moves data between orca, gh, git and the state file. Importing it has no side effects:
 the env is read here, the loop runs in main().
 """
-import json, math, os, re, subprocess, sys, time
+import json, math, os, re, shutil, subprocess, sys, tempfile, time
 RUN, STATE, WAVE, MAIN = (os.environ.get(k, '') for k in ('RUN','STATE','WAVE_HOME','MAIN_CHECKOUT'))
 BASE = os.environ.get('BASE_BRANCH', '')
+WALK_SH = os.environ.get('WALK_SH', '')   # the repo's .claude/wave/walk.sh; absent = no walks
 REPO = os.environ.get('REPO_ID', '')   # Orca repo id, scopes the sweep
 CONFIG = os.environ.get('WAVE_CONFIG', '')   # the repo's config.env, as lib.sh resolved it
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -124,13 +126,15 @@ def report(d, walk):
     print(f"WAVE {d['run']}: merged {len(merged)} ({', '.join(merged) or '-'}); held {len(held)}"
           + (": " + '; '.join(held) if held else '') + f"; walk: {walk}"
           + (f"; NOT SWEPT {len(kept)}: " + '; '.join(kept) if kept else ''))
-    print("Now: review the wave-held PRs, read the walker's tickets, and run /brain:save once.")
-def finish(walk):
+    print("Now: review the wave-held PRs (walk findings are review comments on them), and run /brain:save once.")
+def finish(walk=''):
     # main() dropped the lock before the walk; a --resume started meanwhile must not have its
     # reconcile overwritten by this older snapshot, so finish holds the same one-writer lock.
     take_lock()
     try:
-        d = load(); sweep(d); save(d); report(d, walk)
+        d = load(); sweep(d); save(d)
+        report(d, walk or d.get('walk') or ('skipped (no .claude/wave/walk.sh)' if not walk_enabled()
+                                            else 'skipped (no PR asked for a walk)'))
     finally:
         drop_lock()
 SELF_MERGED = 'PR merged outside the coordinator; never gated'
@@ -242,11 +246,11 @@ def hold_pr(k, v):
         oj('orchestration', 'worker-retain', '--dispatch', v['dispatch'])
     except Exception as e: log(k, 'labelling the hold failed:', str(e)[:200])  # noqa: BLE001
 
+def payload(m):
+    p = m.get('payload') or {}
+    return json.loads(p) if isinstance(p, str) else p   # older Orca builds sent a JSON string
 def consume(d):
     r = oj('orchestration', 'check', '--run', RUN, '--wait', '--types', 'worker_done,escalation,question', '--timeout-ms', '120000')
-    def payload(m):
-        p = m.get('payload') or {}
-        return json.loads(p) if isinstance(p, str) else p   # older Orca builds sent a JSON string
     # a worker that yielded, then finished and exited, has its turn-end ahead of its worker_done
     # in one batch: the worker_done settles it, the turn-end must not hold it first
     finished = {payload(m).get('dispatchId') for m in r.get('messages', []) if m.get('type') == 'worker_done'}
@@ -296,6 +300,12 @@ def settle(d):
             track(k, comment=f"wave: held (PR #{pr}) - {v['reason']}"); continue
         verdict = gate(pr)
         log(k, f'PR #{pr}', verdict)
+        lines = walk_lines(pr) if verdict == 'MERGE' and not v.get('walked') else []
+        if lines:
+            # asks for a walk: merge only after a clean pre-merge walk (INNOV-473). Retained so
+            # the walk's CONFLICT rebase still has the worker's terminal.
+            v.update(status='walk', walkLines=lines); log(k, f'PR #{pr} waits for the pre-merge walk')
+            oj('orchestration', 'worker-retain', '--dispatch', v['dispatch']); continue
         if verdict == 'MERGE':
             if subprocess.run(['gh', 'pr', 'merge', str(pr), '--merge'], cwd=MAIN, capture_output=True).returncode == 0 \
                     or pr_merged(pr):
@@ -331,6 +341,185 @@ def settle(d):
             oj('orchestration', 'worker-retain', '--dispatch', v['dispatch'])
             track_hold(k, v)
 
+# --- pre-merge walk (INNOV-473) -----------------------------------------------
+# Every PR the gate passed that asks for a walk is merged onto one local integration branch and
+# walked once there: a walk's cost is mostly fixed (db reset, dev server, browser), and a combined
+# walk also sees what breaks only when siblings land together. A finding holds the PR it belongs
+# to; a route several PRs (or none) listed is re-walked on each candidate's own branch to find
+# it. Fails closed: a PR merges only when the walker reported every route it listed as OK.
+WALK_PREFIX = 'NOT VERIFIED IN BROWSER:'
+WALK_SUFFIX = """
+
+PRE-MERGE WALK (wave coordinator, INNOV-473). This overrides anything above that says the PRs
+are merged or that findings become tracker follow-ups: the PRs are NOT merged, {where}, and you
+file nothing. In your worker_done summary give one line per checklist route, where <route> is
+the checklist text after "NOT VERIFIED IN BROWSER:" (or the whole "MIGRATION: yes" line), copied exactly:
+  OK: <route>
+  FINDING: <route> - <step>; observed: <what happened>; expected: <what should happen>
+  NOT WALKED: <route> - <why>
+After the DONE - WALK line, send worker_done exactly once per your preamble: --outcome succeeded
+with every line above in the summary, or --outcome failed with the whole BLOCKED line (and every
+NOT WALKED line) as the summary when you walked nothing."""
+WALKERS = []   # walkers started this process: db:start runs only after one did
+
+def walk_enabled(): return bool(WALK_SH) and os.path.isfile(WALK_SH)
+def walk_lines(pr):
+    """The PR body's NOT VERIFIED IN BROWSER / MIGRATION: yes lines; [] in a repo with no walk.sh."""
+    if not walk_enabled(): return []
+    try: body = json.loads(gh('pr', 'view', str(pr), '--json', 'body') or '{}').get('body') or ''
+    except ValueError: return [f'{WALK_PREFIX} (PR #{pr} body unreadable)']   # never merge unwalked on a read error
+    return [l.strip() for l in body.splitlines() if l.strip().startswith((WALK_PREFIX, 'MIGRATION: yes'))]
+def route_of(line): return line[len(WALK_PREFIX):].strip() if line.startswith(WALK_PREFIX) else line.strip()
+def git(*a, cwd=None): return subprocess.run(['git', *a], capture_output=True, text=True, cwd=cwd or MAIN)
+
+def build_integration(prs):
+    """Merge each PR's head onto origin/<base>, in order, on the local branch wave/integrate-<run>.
+    Returns (branch or None, included PRs, {pr: why left out}). INNOV-442 can run integrated CI on
+    the same branch. Built in a throwaway worktree: the main checkout never moves."""
+    branch = f"wave/integrate-{RUN.replace('run_', '', 1)}"
+    tmp = tempfile.mkdtemp(prefix='wave-integrate-')
+    if git('fetch', 'origin', BASE).returncode or git('worktree', 'add', '-f', '-B', branch, tmp, f'origin/{BASE}').returncode:
+        shutil.rmtree(tmp, ignore_errors=True); return None, [], {}
+    included, left = [], {}
+    try:
+        for pr in prs:
+            if git('fetch', 'origin', f'pull/{pr}/head', cwd=tmp).returncode:
+                left[pr] = 'its head could not be fetched'; continue
+            if git('merge', '--no-ff', '--no-edit', '-m', f'wave: integrate PR #{pr}', 'FETCH_HEAD', cwd=tmp).returncode:
+                paths = git('diff', '--name-only', '--diff-filter=U', cwd=tmp).stdout.split()
+                git('merge', '--abort', cwd=tmp)
+                left[pr] = f"it does not merge cleanly onto {branch} (with PRs {', '.join(f'#{p}' for p in included) or 'none'}): " \
+                           + (', '.join(paths) or 'no conflicting path reported'); continue
+            included.append(pr)
+    finally:
+        git('worktree', 'remove', '--force', tmp); shutil.rmtree(tmp, ignore_errors=True)
+    return branch, included, left
+
+def run_walker(name, checklist, place, where):
+    """One walker, waited on for its own worker_done. Returns (outcome, summary); a walker that
+    did not start or never reported is ('blocked', why)."""
+    p = subprocess.run(['bash', WALK_SH, name], input=checklist, capture_output=True, text=True, cwd=MAIN,
+                       env=dict(os.environ, DRY_RUN='1'))
+    if p.returncode or not p.stdout.strip():
+        return 'blocked', f'BLOCKED - walk.sh printed no prompt (exit {p.returncode})'
+    r = oj('orchestration', 'worker-start', '--run', RUN, '--spec', p.stdout + WALK_SUFFIX.format(where=where),
+           '--agent', 'claude', *place)
+    dispatch = r.get('dispatchId')
+    if not dispatch: return 'blocked', f'BLOCKED - walker {name} failed to start'
+    WALKERS.append(name); log(f'walker {name} started on {where}; waiting')
+    for _ in range(8):   # up to 2h; walk.sh time-boxes itself at ~45 min
+        r = oj('orchestration', 'check', '--run', RUN, '--wait', '--types', 'worker_done', '--timeout-ms', '900000')
+        done = [m for m in r.get('messages', []) if m.get('type') == 'worker_done' and payload(m).get('dispatchId') == dispatch]
+        if r.get('deliveryId'): oj('orchestration', 'check', '--run', RUN, '--ack', r['deliveryId'], '--timeout-ms', '1')
+        if done: return payload(done[0]).get('outcome') or 'failed', done[0].get('body') or ''
+    return 'blocked', f'BLOCKED - walker {name} sent no worker_done in 2h'
+
+def walk_verdicts(summary, routes):
+    """({route: (kind, line)} for the listed routes, [finding lines on a route no PR listed]).
+    kind is ok, finding or not walked; a finding outranks the rest, and a route the walker did
+    not report is not walked."""
+    got, stray = {}, []
+    rank = {'OK': 0, 'NOT WALKED': 1, 'FINDING': 2}
+    longest = sorted(routes, key=len, reverse=True)
+    for line in summary.splitlines():
+        m = re.match(r'\s*(?:[-*]\s*)?(OK|FINDING|NOT WALKED):\s*(.+?)\s*$', line)
+        if not m: continue
+        kind, rest = m.groups()
+        r = next((x for x in longest if rest == x or rest.startswith(x + ' - ')), None)
+        if r is None:
+            if kind == 'FINDING': stray.append((rest.split(' - ', 1)[0], line.strip()))
+            continue
+        if r not in got or rank[kind] > rank[got[r][0].upper()]: got[r] = (kind.lower(), line.strip())
+    for r in routes: got.setdefault(r, ('not walked', f'NOT WALKED: {r} - the walker did not report this route'))
+    return got, stray
+
+def attribute(route, candidates, issues):
+    """Re-walk one route on each candidate PR's own worktree, one after another. Returns the PRs
+    where it reproduced (or could not be re-walked); every candidate when it reproduced on none."""
+    hit = []
+    try: wts = repo_worktrees() if REPO else []
+    except (ValueError, KeyError, TypeError): wts = []
+    for pr in candidates:
+        k, v = issues[pr]
+        w = [w for w in wts if w.get('displayName') == v['slug'] and w.get('hostId', 'local') == 'local']
+        key = (w[0].get('identity') or {}).get('key') if len(w) == 1 else None
+        if not key: hit.append(pr); continue   # its branch cannot be walked alone: not cleared
+        name = f"walk-{time.strftime('%Y-%m-%d')}-{v['slug']}"
+        outcome, summary = run_walker(name, f'PR #{pr}: {WALK_PREFIX} {route}', ['--worktree', f'identity:{key}'],
+                                      f"you are walking only PR #{pr}'s own branch, to attribute a finding")
+        if outcome != 'succeeded' or walk_verdicts(summary, [route])[0][route][0] != 'ok': hit.append(pr)
+    return hit or list(candidates)
+
+def walk_hold(k, v, reason, note, review=False):
+    pr = str(v['pr'])
+    if not review or subprocess.run(['gh', 'pr', 'review', pr, '--comment', '--body', note], cwd=MAIN, capture_output=True).returncode:
+        gh('pr', 'comment', pr, '--body', note)
+    v['status'], v['reason'] = 'held', reason[:200]
+    gh('pr', 'edit', pr, '--add-label', 'wave-held')   # retained when it was parked for the walk
+    log(k, '->', v['status'], v['reason']); track_hold(k, v)
+
+def walk_phase(d):
+    """Walk the PRs parked in 'walk', then put the clean ones back to 'done' (walked) for settle to
+    merge. Returns the WAVE line's walk text, '' when no PR asked for a walk."""
+    issues = {v['pr']: (k, v) for k, v in d['issues'].items() if v['status'] == 'walk'}
+    if not issues: return ''
+    branch, included, left = build_integration(sorted(issues))
+    if not branch:
+        for k, v in issues.values():
+            walk_hold(k, v, 'pre-merge walk BLOCKED: integration branch not built',
+                      f'wave: held. The integration branch for the pre-merge walk could not be built from origin/{BASE}; this PR asked for a walk and is never merged unwalked.')
+        return 'BLOCKED - integration branch not built'
+    for pr, why in left.items():
+        k, v = issues[pr]
+        walk_hold(k, v, f'pre-merge walk: {why}', f'wave: held before the pre-merge walk: {why}. Rebase onto {BASE} and the next wave walks it.')
+    if not included: return f'walked nothing; {len(left)} PR(s) did not merge onto {branch}'
+    routes, checklist = {}, []
+    for pr in included:
+        for line in issues[pr][1].get('walkLines') or []:
+            checklist.append(f'PR #{pr}: {line}'); routes.setdefault(route_of(line), []).append(pr)
+    name = f"walk-{time.strftime('%Y-%m-%d')}-{RUN.replace('run_', '', 1)}"
+    outcome, summary = run_walker(name, '\n'.join(checklist),
+                                  ['--worktree', 'new-top-level', '--name', name, '--repo', f'id:{REPO}', '--base-branch', branch],
+                                  f"you are walking the integration branch {branch} (PRs {', '.join(f'#{p}' for p in included)} merged together)")
+    if outcome != 'succeeded':
+        for pr in included:
+            k, v = issues[pr]
+            walk_hold(k, v, 'pre-merge walk BLOCKED: ' + (summary.strip().splitlines() or ['?'])[0],
+                      f'wave: held. The pre-merge walk on {branch} did not complete, and a PR that asked for a walk is never merged unwalked.\n\n{summary[:1500]}')
+        return f"BLOCKED on {branch}: {(summary.strip().splitlines() or ['?'])[0][:200]}"
+    got, stray = walk_verdicts(summary, list(routes))
+    held = {}
+    for r, prs in routes.items():
+        kind, line = got[r]
+        if kind == 'ok': continue
+        for pr in (prs if kind != 'finding' or len(prs) == 1 else attribute(r, prs, issues)):
+            held.setdefault(pr, []).append(line)
+    for r, line in stray:   # a finding on a route no PR listed: every walked PR is a candidate
+        for pr in attribute(r, included, issues): held.setdefault(pr, []).append(line)
+    for pr in included:
+        k, v = issues[pr]
+        if pr in held:
+            walk_hold(k, v, 'pre-merge walk: ' + held[pr][0],
+                      f'wave: pre-merge walk on {branch} (held; fix on this branch, by a worker redispatch or by hand):\n\n'
+                      + '\n'.join(held[pr]), review=True)
+        else:
+            gh('pr', 'comment', str(pr), '--body', f'wave: walked {len(routes)} routes on the integration branch {branch}, 0 findings'
+               + (' on the routes this PR listed' if held else ''))
+            v.update(status='done', walked=True, doneAt=time.time())   # a fresh PENDING clock for settle
+    return f'walked {len(routes)} routes on {branch}: {len(included) - len(held)} clean, {len(held)} held on findings'
+
+def walk():
+    take_lock()
+    try:
+        d = load(); result = walk_phase(d)
+        if WALKERS:   # the walker reset the shared database; bring it back for the main checkout
+            ok = subprocess.run('npm run db:start', shell=True, cwd=MAIN, capture_output=True).returncode == 0
+            result += ' | db:start back up' if ok else ' | db:start NOT confirmed'
+        if result: d['walk'] = result
+        save(d)
+    finally:
+        drop_lock()
+
 def main():
     take_lock()
     d = load(); reconcile(d); save(d)
@@ -346,4 +535,5 @@ def main():
 
 if __name__ == '__main__':
     if sys.argv[1:2] == ['--finish']: finish(sys.argv[2] if len(sys.argv) > 2 else '')
+    elif sys.argv[1:2] == ['--walk']: walk(); main()   # main merges the walked PRs (gate, rebase, merge)
     else: main()
