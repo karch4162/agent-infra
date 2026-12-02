@@ -178,6 +178,12 @@ def track(k, status=None, comment=None):
         try: getattr(t, what)(k, arg)
         except Exception as e: log(k, f'tracker {what} failed:', str(e)[:200])  # noqa: BLE001
 STOPPED = 'stopped by STOP'
+def stop_present():
+    # the worker's phrase alone is not proof: a failed worker that mentions it must still be rewound
+    try:
+        from wave_run import stop_file
+        return stop_file().exists()
+    except Exception: return False  # noqa: BLE001
 def track_hold(k, v):
     # the worker already set the done state (step 5); a held PR is not done. A STOP-ended worker
     # never got there: it left the ticket In Progress for a later run to resume, so comment only.
@@ -268,7 +274,7 @@ def consume(d):
             v['doneAt'] = time.time()
             if v['status'] == 'held':   # a STOP-ended worker is parked on purpose, not failed (INNOV-454)
                 body = (m.get('body') or '')[:160]   # the STOP line says whether the branch was pushed
-                v['reason'] = body[body.index(STOPPED):] if STOPPED in body else 'worker failed: ' + body
+                v['reason'] = body[body.index(STOPPED):] if STOPPED in body and stop_present() else 'worker failed: ' + body
         elif m['type'] == 'escalation' and TURN_END.match((m.get('body') or '').lstrip()):
             if p.get('dispatchId') in finished:
                 log(k, 'turn ended, worker_done follows in this batch'); continue

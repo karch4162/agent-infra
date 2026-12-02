@@ -563,6 +563,8 @@ assert_contains "stop/orca-step-commit" "$out" "worker_step_commit.py"
 assert_contains "stop/orca-keys-on-line" "$out" "line starting
    STOP:"
 assert_contains "stop/no-pr" "$out" "open no PR"
+# STOP during the gate or review, after the last step commit, must still stop the PR.
+assert_contains "stop/pre-pr-check" "$(sed -n '/^5\. /,/Open the PR/p' <<<"$out")" "step pre-pr"
 assert_contains "stop/orca-record" "$out" "put that line in the worktree comment"
 assert_not_contains "stop/unsupervised-no-worker-done" "$out" "worker_done"
 spawn_dry WAVE_RUN=run_test >/dev/null

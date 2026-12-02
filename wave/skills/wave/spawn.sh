@@ -178,7 +178,9 @@ $REVIEW_LOOP
    The human reads your triage, not the raw findings. Copy TIER, PLAN REVIEWER, PLAN
    CRITIC, REVIEWER, ARCHITECTURE REVIEWER, and TIE-BREAKER lines into your step-7
    summary when they exist.
-5. Open the PR against $BASE_BRANCH, $TRACKER_ATTACH, set the issue $WAVE_STATE_DONE.
+5. First run step 2's step command once more with step pre-pr: STOP may have appeared
+   during the gate or the review. On a STOP: line, follow step 2's STOP rule instead.
+   Open the PR against $BASE_BRANCH, $TRACKER_ATTACH, set the issue $WAVE_STATE_DONE.
    End the PR body with this block. Copy the lines, do not reword them: the worktree
    comment dies at sweep, so the PR body is the only durable record of the review.
      ## Wave

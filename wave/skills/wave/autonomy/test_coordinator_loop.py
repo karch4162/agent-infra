@@ -274,6 +274,12 @@ class TurnEndEscalation(unittest.TestCase):
     def test_worker_ended_by_stop_is_held_as_stopped_not_failed(self):
         # INNOV-454: a worker that ended at a step boundary on STOP is parked on purpose
         line = "stopped by STOP after step implement; branch wave/abc-7 NOT pushed (no remote)"
+        control = Path(tempfile.mkdtemp())
+        os.environ["WAVE_CONTROL_DIR"] = str(control)
+        v = self.send("worker_done", "ABC-7: " + line, outcome="failed")   # no STOP file: the phrase is not proof
+        self.assertEqual(v["reason"], "worker failed: ABC-7: " + line)
+        (control / "STOP").write_text("", encoding="utf-8")
+        self.d = {"issues": {"ABC-7": issue(status="running", pr=None)}}
         v = self.send("worker_done", "ABC-7: " + line, outcome="failed")
         self.assertEqual((v["status"], v["reason"], v["pr"]), ("held", line, None))   # a failed push stays visible
         self.d = {"issues": {"ABC-7": issue(status="running", pr=None)}}

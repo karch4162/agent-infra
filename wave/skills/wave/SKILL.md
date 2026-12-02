@@ -288,7 +288,8 @@ another host, is named in the WAVE line as `NOT SWEPT` (INNOV-472).
 `~/Projects/wave-control`; the name is `STOP_FILE` in its `config.env`) is the wave's kill
 switch with a safe point. While it exists `spawn.sh` and the tick start no worker (`python
 autonomy/wave_run.py stop-check` exits 3). A running worker, Orca or direct, finishes its
-current step: `worker_step_commit.py` commits it, sees `STOP`, pushes the branch and prints
+current step: `worker_step_commit.py` (run after every step and once more, as `pre-pr`,
+right before the PR) commits it, sees `STOP`, pushes the branch and prints
 `STOP: stopped by STOP after step <name>; branch <branch> pushed`. The worker posts that on
 the ticket, opens no PR, leaves the ticket In Progress and ends; a supervised one sends
 `worker_done --outcome failed` with that line. The coordinator and the tick hold it with that
