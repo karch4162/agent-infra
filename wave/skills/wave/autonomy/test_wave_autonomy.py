@@ -1257,9 +1257,51 @@ class Phase1Fixes(unittest.TestCase):
             self.assertEqual(len(watched), 1)
             self.assertTrue(any("STOP file present" in n for n in tick.report["notices"]), tick.report["notices"])
 
+    def test_stop_appearing_mid_tick_starts_no_further_worker(self):
+        # a plan loop can run 15 min per pick: STOP created meanwhile must still stop the launch
+        import types
+        import autonomy_tick
+        pick = types.SimpleNamespace(ticket_id="ENT-1", rating="low", roles=None, action="spawn", title="t")
+        rep = types.SimpleNamespace(notices=[], flagged_risky=[], picks=[pick], to_dict=lambda: {})
+        for appears in (False, True):
+            with self.subTest(appears=appears), tempfile.TemporaryDirectory() as td:
+                control = Path(td) / "control"
+                control.mkdir()
+                (Path(td) / ".claude" / "wave").mkdir(parents=True)
+                (Path(td) / ".claude" / "wave" / "config.env").write_text("WAVE_TRACKER=jira\n", encoding="utf-8")
+                launched = []
+
+                class Rt:
+                    def spawn(self, **kw):
+                        launched.append(kw["ticket_id"])
+                        raise autonomy_tick.WorkerError("test stops here")
+
+                def prompt(ticket, tier):
+                    if appears:
+                        (control / "STOP").write_text("", encoding="utf-8")
+                    return "p"
+
+                with mock.patch.dict(os.environ, {"WAVE_CONTROL_DIR": str(control)}), \
+                        mock.patch.object(autonomy_tick, "run_watch", lambda **kw: rep):
+                    tick = autonomy_tick.Tick(repo=Path(td), execute=True, log=lambda m: None)
+                    with mock.patch.object(tick, "runtime", Rt), mock.patch.object(tick, "_prompt_for", prompt):
+                        tick.spawn(None)
+                self.assertEqual(launched, [] if appears else ["ENT-1"])
+
+    def test_wave_run_hands_its_control_folder_to_the_tick(self):
+        import wave_run
+        seen = {}
+        with tempfile.TemporaryDirectory() as td:
+            ctl = wave_run.Control(wave_run.Config(Path(td)))
+            with mock.patch.object(wave_run.subprocess, "run", lambda args, **kw: seen.update(kw["env"]) or
+                                   subprocess.CompletedProcess(args, 0, "", "")):
+                ctl._tick(Path(td), "owner", {})
+        self.assertEqual(seen["WAVE_CONTROL_DIR"], str(Path(td)))
+
     def test_worker_that_ended_on_stop_is_held_as_stopped(self):
         import autonomy_tick
-        for text, why in (("stopped by STOP after step test; branch wave/ent-1 pushed\n", "stopped by STOP"),
+        for text, why in (("TIER: normal\nstopped by STOP after step test; branch wave/ent-1 NOT pushed (x)\n",
+                           "stopped by STOP after step test; branch wave/ent-1 NOT pushed (x)"),
                           ("DONE - ENT-1 - NO PR (review NO)\n", "worker ended with NO PR (see summary.md)")):
             with self.subTest(why=why), tempfile.TemporaryDirectory() as td:
                 runs = Path(td) / ".claude" / "wave" / "runs"

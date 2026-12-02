@@ -579,6 +579,15 @@ st=0; (cd "$BOX" && WAVE_CONTROL_DIR="$CTL" WAVE_RUNTIME=direct WAVE_RUN=run_x b
 assert_eq "stop-guard/present-exit" "1" "$st"
 assert_contains "stop-guard/present-refuses" "$(cat "$BOX/out.txt")" "STOP file present"
 assert_not_contains "stop-guard/present-stops-first" "$(cat "$BOX/out.txt")" "needs WAVE_RUNTIME=orca"
+# The repo's own config.env must not move the operator's kill switch (it is sourced after).
+printf 'WAVE_CONTROL_DIR=%s\n' "$BOX/elsewhere" >>"$BOX/.claude/wave/config.env"
+st=0; (cd "$BOX" && WAVE_CONTROL_DIR="$CTL" WAVE_RUNTIME=direct WAVE_RUN=run_x bash "$WAVE/spawn.sh" ABC-7) >"$BOX/out.txt" 2>&1 || st=$?
+assert_contains "stop-guard/repo-config-cannot-move-it" "$(cat "$BOX/out.txt")" "STOP file present"
+# An Orca worker's shell has no WAVE_* env: a non-default folder is spelled into its step command.
+spawn_dry WAVE_CONTROL_DIR="$CTL" >/dev/null
+assert_contains "stop/control-in-step-command" "$(cat "$BOX/out.txt")" "WAVE_CONTROL_DIR=\""
+(cd "$BOX" && env -u WAVE_CONTROL_DIR DRY_RUN=1 bash "$WAVE/spawn.sh" ABC-7) >"$BOX/out.txt" 2>&1
+assert_not_contains "stop/default-control-not-spelled" "$(cat "$BOX/out.txt")" "WAVE_CONTROL_DIR="
 
 echo "--- 31. cost.sh finds worktrees via Orca, not the checkout's parent dir (INNOV-406) ---"
 new_sandbox ""

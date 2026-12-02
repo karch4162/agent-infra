@@ -242,7 +242,9 @@ class Control:
             args.append("--execute")
         try:
             # The tick reads WAVE_TRIGGER: without it an owner run picked like a scheduled one.
-            p = subprocess.run(args, cwd=str(repo), env={**os.environ, **env_over, "WAVE_TRIGGER": trigger},
+            # WAVE_CONTROL_DIR: --control must reach the tick's STOP checks and its workers (INNOV-454).
+            p = subprocess.run(args, cwd=str(repo), env={**os.environ, **env_over, "WAVE_TRIGGER": trigger,
+                                                     "WAVE_CONTROL_DIR": str(self.cfg.control)},
                                capture_output=True, text=True,
                                encoding="utf-8", errors="replace", timeout=self.cfg.tick_timeout_s)
         except subprocess.TimeoutExpired:

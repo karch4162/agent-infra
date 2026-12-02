@@ -27,6 +27,9 @@ ROUND="${2:-1}"
 AUTO_SUCCESSOR="${AUTO_SUCCESSOR:-0}"
 TIER="${TIER:-normal}"
 case "$TIER" in quick|normal|risk) ;; *) echo "TIER must be quick, normal, or risk, got '$TIER'" >&2; exit 1 ;; esac
+# The kill switch's folder is the operator's, read before lib.sh sources the repo's config.env
+# (INNOV-454). Windows python cannot read a Git Bash path (/c/..., /tmp/...): make it native.
+WAVE_CONTROL="${WAVE_CONTROL_DIR:+$(cygpath -m "$WAVE_CONTROL_DIR" 2>/dev/null || echo "$WAVE_CONTROL_DIR")}"
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 SLUG="$(echo "$ISSUE" | tr '[:upper:]' '[:lower:]')"
 
@@ -130,7 +133,7 @@ PROMPT="WAVE WORKER (round $ROUND; tier $TIER; successor opt-in).
 ${PLAN_STEP}2. Work it per CLAUDE.md: TDD, surgical diff, root cause not symptom (grep every
    caller before you edit).
    After each completed step (plan, implement, test, review-fix) run:
-     $WAVE_PY \"$WAVE_HOME_NATIVE/autonomy/worker_step_commit.py\" \"\$PWD\" $ISSUE <plan|implement|test|review-fix>
+     ${WAVE_CONTROL:+WAVE_CONTROL_DIR=\"$WAVE_CONTROL\" }$WAVE_PY \"$WAVE_HOME_NATIVE/autonomy/worker_step_commit.py\" \"\$PWD\" $ISSUE <plan|implement|test|review-fix>
    (one commit per step; it is also your heartbeat). If it prints a line starting
    STOP:, the human pulled the wave's kill switch (INNOV-454): your step is committed and
    the branch pushed. Do not start the next step, open no PR, and leave the issue's
@@ -223,11 +226,10 @@ if [ -n "${DRY_RUN:-}" ]; then echo "$PROMPT"; exit 0; fi
 
 # The kill switch (INNOV-454): no new worker while the control folder's STOP file exists.
 # Every spawn but the tick's goes through here; the tick checks it itself.
-# Windows python cannot read a Git Bash path (/c/..., /tmp/...): hand it the native one.
-CONTROL="${WAVE_CONTROL_DIR:+$(cygpath -m "$WAVE_CONTROL_DIR" 2>/dev/null || echo "$WAVE_CONTROL_DIR")}"
 STOP_RC=0
-"$WAVE_PY" "$WAVE_HOME_NATIVE/autonomy/wave_run.py" stop-check ${CONTROL:+--control "$CONTROL"} >/dev/null 2>&1 || STOP_RC=$?
+"$WAVE_PY" "$WAVE_HOME_NATIVE/autonomy/wave_run.py" stop-check ${WAVE_CONTROL:+--control "$WAVE_CONTROL"} >/dev/null 2>&1 || STOP_RC=$?
 [ "$STOP_RC" -ne 3 ] || { echo "wave: STOP file present in the control folder; not spawning $ISSUE (python wave_run.py stop-check)" >&2; exit 1; }
+[ "$STOP_RC" -eq 0 ] || echo "wave: WARNING: could not read the STOP file (stop-check exit $STOP_RC); spawning anyway" >&2
 
 if [ "$WAVE_RUNTIME" = direct ]; then
   [ -z "${WAVE_RUN:-}" ] || { echo "wave: WAVE_RUN (supervised Orca Run) needs WAVE_RUNTIME=orca; the direct runtime is driven by autonomy_tick.py" >&2; exit 1; }

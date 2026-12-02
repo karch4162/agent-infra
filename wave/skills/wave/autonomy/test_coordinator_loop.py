@@ -116,8 +116,8 @@ class CoordinatorTracker(unittest.TestCase):
         # the STOP-ended worker left the ticket In Progress for a later run; WAVE_STATE_HELD must not move it
         os.environ["WAVE_STATE_HELD"] = "On Hold"
         self.use("jira")
-        cl.track_hold("ABC-7", dict(issue(status="held", pr=None), reason="stopped by STOP"))
-        self.assertEqual(self.calls(), [("comment", "ABC-7", "wave: held - stopped by STOP")])
+        cl.track_hold("ABC-7", dict(issue(status="held", pr=None), reason="stopped by STOP after step test; branch b pushed"))
+        self.assertEqual(self.calls(), [("comment", "ABC-7", "wave: held - stopped by STOP after step test; branch b pushed")])
 
     def test_hold_state_prefers_wave_state_held(self):
         os.environ["WAVE_STATE_HELD"] = "On Hold"
@@ -273,8 +273,9 @@ class TurnEndEscalation(unittest.TestCase):
 
     def test_worker_ended_by_stop_is_held_as_stopped_not_failed(self):
         # INNOV-454: a worker that ended at a step boundary on STOP is parked on purpose
-        v = self.send("worker_done", "stopped by STOP after step implement; branch wave/abc-7 pushed", outcome="failed")
-        self.assertEqual((v["status"], v["reason"], v["pr"]), ("held", "stopped by STOP", None))
+        line = "stopped by STOP after step implement; branch wave/abc-7 NOT pushed (no remote)"
+        v = self.send("worker_done", "ABC-7: " + line, outcome="failed")
+        self.assertEqual((v["status"], v["reason"], v["pr"]), ("held", line, None))   # a failed push stays visible
         self.d = {"issues": {"ABC-7": issue(status="running", pr=None)}}
         v = self.send("worker_done", "NO PR - review NO after 2 rounds", outcome="failed")
         self.assertEqual(v["reason"], "worker failed: NO PR - review NO after 2 rounds")

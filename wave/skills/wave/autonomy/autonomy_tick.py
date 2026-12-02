@@ -336,8 +336,9 @@ class Tick:
                     summary = (path.parent / "summary.md")
                     why = "worker exited without a PR"
                     text = summary.read_text(encoding="utf-8", errors="replace") if summary.exists() else ""
-                    if "stopped by STOP" in text:   # parked at a step boundary, branch pushed (INNOV-454)
-                        why = "stopped by STOP"
+                    stop = [ln.strip() for ln in text.splitlines() if "stopped by STOP" in ln]
+                    if stop:   # parked at a step boundary (INNOV-454); the line says whether the branch was pushed
+                        why = stop[0][stop[0].index("stopped by STOP"):][:200]
                     elif "NO PR" in text:
                         why = "worker ended with NO PR (see summary.md)"
                     st.update(state="done_held", hold_reason=why)
@@ -544,6 +545,9 @@ class Tick:
                     allow.write_text(",".join(self.cfg.allowed_models) + "\n", encoding="utf-8")
                 else:
                     allow.unlink(missing_ok=True)
+                if stop_file().exists():   # STOP can appear mid-tick: a plan loop runs up to 15 min per pick
+                    self.notice(f"STOP file present ({stop_file()}): {pick.ticket_id} and later picks not started")
+                    return
                 rec = use.spawn(ticket_id=pick.ticket_id, prompt=prompt, agent=agent, model=model)
             except WorkerError as e:
                 self.ev(pick.ticket_id, "spawn_failed", error=str(e)[:300])

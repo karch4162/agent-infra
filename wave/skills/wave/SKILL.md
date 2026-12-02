@@ -291,8 +291,10 @@ autonomy/wave_run.py stop-check` exits 3). A running worker, Orca or direct, fin
 current step: `worker_step_commit.py` commits it, sees `STOP`, pushes the branch and prints
 `STOP: stopped by STOP after step <name>; branch <branch> pushed`. The worker posts that on
 the ticket, opens no PR, leaves the ticket In Progress and ends; a supervised one sends
-`worker_done --outcome failed` with that line. The coordinator holds it as `stopped by
-STOP` (comment only, no status move) and the tick as `done_held`; the worktree is kept.
+`worker_done --outcome failed` with that line. The coordinator and the tick hold it with that
+line as the reason (it says whether the push landed), comment only, no status move; the
+worktree is kept. A non-default control folder (`WAVE_CONTROL_DIR`, `wave_run.py --control`)
+is spelled into the worker's step command, since an Orca worker's shell has no `WAVE_*` env.
 Removing `STOP` does not resume them: a later explicit run picks the branch up.
 
 The ticket follows the PR through the tick's tracker adapter (`jira_tracker.tracker_for`,

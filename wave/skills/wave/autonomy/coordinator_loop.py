@@ -182,7 +182,7 @@ def track_hold(k, v):
     # the worker already set the done state (step 5); a held PR is not done. A STOP-ended worker
     # never got there: it left the ticket In Progress for a later run to resume, so comment only.
     pr = f" (PR #{v['pr']})" if v.get('pr') else ''
-    track(k, status=None if v.get('reason') == STOPPED else os.environ.get('WAVE_STATE_HELD') or os.environ.get('WAVE_STATE_START'),
+    track(k, status=None if (v.get('reason') or '').startswith(STOPPED) else os.environ.get('WAVE_STATE_HELD') or os.environ.get('WAVE_STATE_START'),
           comment=f"wave: held{pr} - {v['reason']}")
 def pr_merged(pr):
     # A PR merged outside this loop (by hand, or the merge landed but gh exited non-zero)
@@ -267,7 +267,8 @@ def consume(d):
             v['status'] = 'done' if p.get('outcome') == 'succeeded' else 'held'
             v['doneAt'] = time.time()
             if v['status'] == 'held':   # a STOP-ended worker is parked on purpose, not failed (INNOV-454)
-                v['reason'] = STOPPED if STOPPED in (m.get('body') or '') else 'worker failed: ' + (m.get('body') or '')[:160]
+                body = (m.get('body') or '')[:160]   # the STOP line says whether the branch was pushed
+                v['reason'] = body[body.index(STOPPED):] if STOPPED in body else 'worker failed: ' + body
         elif m['type'] == 'escalation' and TURN_END.match((m.get('body') or '').lstrip()):
             if p.get('dispatchId') in finished:
                 log(k, 'turn ended, worker_done follows in this batch'); continue

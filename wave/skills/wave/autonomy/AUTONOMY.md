@@ -58,12 +58,12 @@ Gates: stop file, trigger, empty `SCHEDULE_WAVE`, `MAX_WAVES_PER_DAY`, per-repo 
 after a failed tick. Exit codes: 0 ok, 1 a repo failed (escalated), 2 config error, 3 skipped.
 
 **What STOP means mid-wave (INNOV-454):** no new firing, no new spawn (`spawn.sh` and the
-tick's own spawn check it; `wave_run.py stop-check` exits 3 while it exists), and a firing
+tick checks it before every launch; `wave_run.py stop-check` exits 3 while it exists), and a firing
 already running halts before its next repo. A running worker ends at its next step
 boundary, not mid-step: `worker_step_commit.py` commits the step, sees `STOP`, pushes the
 branch and prints a `STOP:` line; the worker comments it on the ticket, opens no PR, leaves
-the ticket In Progress and ends. The tick holds it as `stopped by STOP`, the coordinator
-likewise. Removing `STOP` resumes nothing by itself; a later explicit run picks the branch up.
+the ticket In Progress and ends. The tick and the coordinator hold it with that line as the
+reason. `wave_run.py` hands its control folder to the tick as `WAVE_CONTROL_DIR`. Removing `STOP` resumes nothing by itself; a later explicit run picks the branch up.
 
 ## One tick
 
