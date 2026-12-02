@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync, realpathSync, lstatSync, symlinkSync, cpSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, realpathSync, lstatSync, symlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -149,16 +149,22 @@ export function getSession(vault, id) {
 // checkout's: entries are content-hashed, so both checkouts can share one
 // directory, and extractions made in the session stay for the next one. Only the
 // semantic/ leaf is linked (stat-index.json beside it is per-checkout), and never
-// over an existing path. The base must ignore the cache to be clean enough to start
-// a session at all, so the link inherits that ignore and the session stays clean.
-// A junction needs no Windows privilege; copy only if linking fails.
+// over an existing path. A base with no cache yet gets an empty one, but only when
+// the vault ignores it: an unignored one would dirty the base and block sessions.
+// A junction needs no Windows privilege, and git worktree remove, rm -rf and
+// rmSync unlink it without touching the base's files (checked on Git for Windows).
+// If linking fails the session keeps its own cache, as before: no copy, since
+// a copy would never flow back.
 function shareSemanticCache(base, session) {
   const rel = 'wiki/graphify-out/cache/semantic';
   const src = join(base, rel), dst = join(session, rel);
-  if (!existsSync(src)) return;
   try { lstatSync(dst); return; } catch { /* absent: link it */ }
+  if (!existsSync(src)) {
+    if (git(base, ['check-ignore', '-q', rel], true) === null) return;
+    mkdirSync(src, { recursive: true });
+  }
   mkdirSync(dirname(dst), { recursive: true });
-  try { symlinkSync(src, dst, 'junction'); } catch { cpSync(src, dst, { recursive: true }); }
+  try { symlinkSync(src, dst, 'junction'); } catch { /* keep the session's own cache */ }
 }
 export function startSession(vault, id) {
   getSession(vault, id); // validate before deriving filesystem paths

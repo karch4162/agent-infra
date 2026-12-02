@@ -131,6 +131,32 @@ test('a session worktree shares the base checkout semantic cache', t => {
   assert.equal(f.run('session', 'start', '--session', 'cache-one').exit, 0, 'resuming over the link is idempotent');
 });
 
+// The first session on a vault with no cache yet must still share: otherwise its
+// extractions stay in its own worktree and every later session starts cold.
+test('the first session creates the shared cache when the base has none', t => {
+  const f = fixture(t);
+  writeFileSync(join(f.source, '.gitignore'), '.brain/\nrepos.local.json\nchats/\nwiki/graphify-out/\n');
+  git(f.source, 'commit', '-am', 'ignore the wiki cache'); git(f.source, 'push', 'origin', 'main');
+  const init = f.run('init', '--vault', pathToFileURL(f.remote).href);
+  const rel = 'wiki/graphify-out/cache/semantic';
+  const s = f.run('session', 'start', '--session', 'cache-first');
+  assert.equal(s.exit, 0, JSON.stringify(s));
+  writeFileSync(join(s.path, rel, 'first.json'), '{}');
+  assert.ok(existsSync(join(init.vault.path, rel, 'first.json')), 'the first extraction lands in the base cache');
+  assert.equal(git(init.vault.path, 'status', '--porcelain'), '', 'the created base cache is ignored');
+  const next = f.run('session', 'start', '--session', 'cache-next');
+  assert.ok(existsSync(join(next.path, rel, 'first.json')), 'the next session starts warm');
+});
+
+// Without the ignore, creating a base cache would dirty the base and block sessions.
+test('a vault that does not ignore the wiki cache gets no base cache created', t => {
+  const f = fixture(t); const init = f.run('init', '--vault', pathToFileURL(f.remote).href);
+  const s = f.run('session', 'start', '--session', 'cache-unignored');
+  assert.equal(s.exit, 0, JSON.stringify(s));
+  assert.equal(existsSync(join(init.vault.path, 'wiki/graphify-out')), false);
+  assert.equal(git(s.path, 'status', '--porcelain'), '');
+});
+
 test('bad vaults and credential-bearing URLs do not bind a project', t => {
   const f = fixture(t);
   assert.equal(f.run('init', '--vault', f.project).exit, 1);

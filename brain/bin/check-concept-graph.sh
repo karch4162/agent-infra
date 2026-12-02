@@ -132,18 +132,22 @@ cache_readout() {
   done
   cov=""
   if [[ -n "$py" ]]; then
-    # Same call graphify's skill makes in 5c (root=wiki, prompt_file=extraction-spec.md),
-    # with the installed skill's spec first and the package's own copy second.
+    # Same call graphify's skill makes in 5c (root=wiki, prompt_file=extraction-spec.md).
+    # Cache keys carry the prompt's fingerprint and graphify ships different specs per
+    # host (claude and codex differ), so only the running host's spec gives a true
+    # count: $GRAPHIFY_EXTRACTION_SPEC when set, else Claude Code's installed skill.
     cov="$(cd "$VAULT" && "$py" -c '
 import sys, warnings
 from pathlib import Path
 warnings.simplefilter("ignore")
-import graphify
+import os
 from graphify.cache import check_semantic_cache
-spec = next((c for c in (Path.home() / ".claude/skills/graphify/references/extraction-spec.md",
-                         Path(graphify.__file__).parent / "skills/claude/references/extraction-spec.md") if c.is_file()), None)
-if spec is None:
-    print("no extraction-spec.md found"); sys.exit(0)
+spec = os.environ.get("GRAPHIFY_EXTRACTION_SPEC") or (
+    str(Path.home() / ".claude/skills/graphify/references/extraction-spec.md") if os.environ.get("CLAUDECODE") == "1" else "")
+if not spec:
+    print("extraction prompt unknown outside Claude Code; set GRAPHIFY_EXTRACTION_SPEC"); sys.exit(0)
+if not Path(spec).is_file():
+    print(f"{spec} not found"); sys.exit(0)
 wiki = Path("wiki").resolve()
 files = [str(p) for p in wiki.rglob("*.md")
          if not any(part == "graphify-out" or part.startswith(".") for part in p.relative_to(wiki).parts)
