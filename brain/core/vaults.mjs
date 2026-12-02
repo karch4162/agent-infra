@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, realpathSync, lstatSync, symlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -144,6 +144,28 @@ export function getSession(vault, id) {
   }
   return record;
 }
+// INNOV-471: wiki/graphify-out/ is gitignored, so a fresh session worktree has no
+// semantic cache and a 5c build there re-extracts every note. Link the base
+// checkout's: entries are content-hashed, so both checkouts can share one
+// directory, and extractions made in the session stay for the next one. Only the
+// semantic/ leaf is linked (stat-index.json beside it is per-checkout), and never
+// over an existing path. A base with no cache yet gets an empty one, but only when
+// the vault ignores it: an unignored one would dirty the base and block sessions.
+// A junction needs no Windows privilege, and git worktree remove, rm -rf and
+// rmSync unlink it without touching the base's files (checked on Git for Windows).
+// If linking fails the session keeps its own cache, as before: no copy, since
+// a copy would never flow back.
+function shareSemanticCache(base, session) {
+  const rel = 'wiki/graphify-out/cache/semantic';
+  const src = join(base, rel), dst = join(session, rel);
+  try { lstatSync(dst); return; } catch { /* absent: link it */ }
+  if (!existsSync(src)) {
+    if (git(base, ['check-ignore', '-q', rel], true) === null) return;
+    mkdirSync(src, { recursive: true });
+  }
+  mkdirSync(dirname(dst), { recursive: true });
+  try { symlinkSync(src, dst, 'junction'); } catch { /* keep the session's own cache */ }
+}
 export function startSession(vault, id) {
   getSession(vault, id); // validate before deriving filesystem paths
   return locked(join(home(), 'sessions', vault.id, 'start.lock'), () => {
@@ -165,6 +187,7 @@ export function startSession(vault, id) {
       // Persist before invoking legacy guards, so interrupted starts can be resumed.
       writeJson(sessionFile(vault, id), record);
     }
+    shareSemanticCache(vault.path, record.path);
     const message = locked(join(record.path, '.brain/write.lock'), () => bashScript('session.sh', ['--start', 'portable'], record.path, id));
     record.endedAt = null; writeJson(sessionFile(vault, id), record);
     return { ...record, state: 'active', message, env: { BRAIN_ROOT: record.path, BRAIN_SESSION_ID: id } };

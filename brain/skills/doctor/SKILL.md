@@ -99,6 +99,7 @@ Resolve the vault as `$BRAIN_ROOT` (else cwd). **Pinned graphify version: `0.9.7
     bash "${CLAUDE_PLUGIN_ROOT}/bin/check-concept-graph.sh"   # from the vault root, or with BRAIN_ROOT=<vault> set
     ```
     - **Exit `0` (`CONCEPT-GRAPH: OK`) →** ✅, quote the line — it carries the count.
+    - **The `semantic cache:` line (INNOV-471)** follows OK and STALE. Quote it. `semantic cache: MISSING` → ⚠️ even beside an OK: `wiki/graphify-out/cache/semantic/` is gone, so the next `/brain:save` 5c build re-extracts every note. No scripted repair; it rebuilds on the next 5c. `wiki/graphify-out/` is gitignored but **not** safe to delete, so never suggest removing it.
     - **Exit `0` (`CONCEPT-GRAPH: SKIPPED`) →** ⚠️ "skipped — <reason>", never ✅ (check 7's rule: a false ✅ is what this exists to prevent). A vault with no wiki graph yet legitimately skips.
     - **Exit `1` (`CONCEPT-GRAPH: STALE`) →** ⚠️ **informational, no scripted repair** (like check 4c) — the remedy is `/brain:save` step 5c's graphify refresh (`wiki --update` through the *skill*; a full build when notes were deleted, INNOV-351), which the script's own remedy text names. Relay the line **verbatim**; it counts wiki notes added/modified/deleted (per git) since the last commit touching `graphify-out/graph.json` — never `manifest.json` (INNOV-271).
     - Skip if check 4 failed — bind a vault first. A non-vault dir reports SKIPPED, not a crash.

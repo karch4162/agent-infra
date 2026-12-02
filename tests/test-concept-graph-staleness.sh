@@ -708,6 +708,66 @@ assert_contains "save-output/SKIPPED-shape" "5c SKIPPED (" "$OUTFMT"
 assert_contains "readme/scenario-E-names-5c" "includes the wiki graph refresh" \
   "$(grep '^| \*\*E ' "$REPO_ROOT/brain/README.md")"
 
+# --- semantic cache readout (INNOV-471) --------------------------------------
+# Savers looked in graphify-out/cache/ (near-empty by design), read the cache as
+# empty and skipped 5c. The cache lives at wiki/graphify-out/cache/semantic/; the
+# readout names it, flags it MISSING, and reports coverage only when graphify's
+# own check_semantic_cache ran. A stub interpreter in graphify-out/.graphify_python
+# (the first candidate) makes the exact branch deterministic without graphify.
+echo "--- semantic cache readout ---"
+CACHE_REL="wiki/graphify-out/cache/semantic"
+new_vault
+run_guard "$GUARD"
+assert_contains "cache/missing-flagged" "semantic cache: MISSING - $CACHE_REL not found" \
+  "$(tr -d '\r' <"$BOX/out.txt")" "$(evidence "$BOX")"
+assert_contains "cache/missing-counts-notes" "re-extracts all 2 note(s)" \
+  "$(tr -d '\r' <"$BOX/out.txt")" "$(evidence "$BOX")"
+assert_prefix "cache/verdict-still-first" "CONCEPT-GRAPH: OK" "$(first_line "$BOX/out.txt")" "$(evidence "$BOX")"
+
+# stub: passes the import probe, prints $STUB_COV for the coverage call
+STUB="$TMPROOT/stub-python"
+printf '#!/usr/bin/env bash\n[[ "$2" == "import graphify.cache" ]] && exit 0\nprintf "%%s\\n" "$STUB_COV"\n' >"$STUB"
+chmod +x "$STUB"
+cache_vault() { # entries
+  new_vault
+  mkdir -p "$VAULT/$CACHE_REL/p0123"
+  printf '{}' >"$VAULT/$CACHE_REL/a.json"
+  printf '{}' >"$VAULT/$CACHE_REL/p0123/b.json"
+  printf '%s\n' "$STUB" >"$VAULT/graphify-out/.graphify_python"
+}
+cache_vault
+run_guard "$GUARD" STUB_COV="OK 1 2"
+assert_contains "cache/exact-coverage" "semantic cache: $CACHE_REL - 1/2 note(s) cached, 1 to extract on a full build (2 entries)" \
+  "$(tr -d '\r' <"$BOX/out.txt")" "entries under p<fp>/ count too" "$(evidence "$BOX")"
+
+# A failed measurement must not read as a low number (the false cold-cache read).
+cache_vault
+run_guard "$GUARD" STUB_COV="Traceback"
+assert_contains "cache/unmeasured-says-so" "2 entries for 2 note(s); coverage not measured (Traceback)" \
+  "$(tr -d '\r' <"$BOX/out.txt")" "$(evidence "$BOX")"
+
+# STALE carries the readout on stderr; stdout stays empty.
+cache_vault
+add_notes "$VAULT" prior 30
+git_commit_all "$VAULT" "30 notes"
+run_guard "$GUARD" STUB_COV="OK 30 32"
+assert_contains "cache/stale-readout-on-stderr" "30/32 note(s) cached" \
+  "$(tr -d '\r' <"$BOX/err.txt")" "$(evidence "$BOX")"
+assert_eq "cache/stale-stdout-empty" "" "$(first_line "$BOX/out.txt")" "$(evidence "$BOX")"
+
+# Negative control: without the readout call the MISSING case goes silent.
+sed 's/^  cache_readout$/  :/' "$GUARD" >"$MUTDIR/check-concept-graph.sh"
+new_vault
+run_guard "$MUTDIR/check-concept-graph.sh"
+if [[ "$(cat "$BOX/out.txt")" == *"semantic cache:"* ]]; then
+  fail "cache/negative-control" "mutant without cache_readout still printed the readout" "$(evidence "$BOX")"
+else
+  pass "cache/negative-control"
+fi
+
+# save 5c names the real path, not the vault-root graphify-out/cache/.
+assert_contains "save-5c/names-cache-path" "wiki/graphify-out/cache/semantic/" "$STEP5C"
+
 # ================================================================= SUMMARY ==
 echo
 echo "$PASSED passed, $FAILED failed"
