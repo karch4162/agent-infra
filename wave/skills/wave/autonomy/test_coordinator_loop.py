@@ -794,9 +794,13 @@ class WalkPhase(unittest.TestCase):
         self.assertEqual(self.settle(d), {"ABC-12": "held"})
         self.assertIn("head moved", d["issues"]["ABC-12"]["reason"])
 
-    def test_unreadable_body_parks_the_pr_for_a_walk(self):
-        self.bodies[14] = None                                 # gh failed: empty stdout
-        self.assertEqual(self.settle(self.state(14)), {"ABC-14": "walk"})
+    def test_unreadable_body_holds_the_pr(self):
+        # gh failed (empty stdout): neither merged unwalked nor walked on a route it never named
+        self.bodies[14] = None
+        d = self.state(14)
+        self.assertEqual(self.settle(d), {"ABC-14": "held"})
+        self.assertIn("body unreadable", d["issues"]["ABC-14"]["reason"])
+        self.assertTrue(self.labelled(14))
 
     def test_a_blocked_rewalk_never_lets_an_ok_sibling_clear_an_unexplained_finding(self):
         d = self.gated(12, 13)

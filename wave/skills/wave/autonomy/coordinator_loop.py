@@ -303,6 +303,8 @@ def settle(d):
         if verdict == 'MERGE' and v.get('walked') and pr_head(pr) != v.get('walkedHead'):
             verdict = 'HOLD: head moved after the pre-merge walk (a push or rebase); walk it again'
         lines = walk_lines(pr) if verdict == 'MERGE' and not v.get('walked') else []
+        if lines is None:   # cannot tell whether it asks for a walk: never merge it unwalked
+            verdict, lines = 'HOLD: PR body unreadable for the pre-merge walk check', []
         if lines:
             # asks for a walk: merge only after a clean pre-merge walk (INNOV-473). Retained so
             # the walk's CONFLICT rebase still has the worker's terminal.
@@ -366,12 +368,12 @@ WALKERS = []   # walkers started this process: db:start runs only after one did
 
 def walk_enabled(): return bool(WALK_SH) and os.path.isfile(WALK_SH)
 def walk_lines(pr):
-    """The PR body's NOT VERIFIED IN BROWSER / MIGRATION: yes lines; [] in a repo with no walk.sh."""
+    """The PR body's NOT VERIFIED IN BROWSER / MIGRATION: yes lines; [] in a repo with no walk.sh,
+    None when the body cannot be read (settle holds it)."""
     if not walk_enabled(): return []
-    unread = [f'{WALK_PREFIX} (PR #{pr} body unreadable)']   # never merge unwalked on a read error
     out = gh('pr', 'view', str(pr), '--json', 'body')
     try: body = json.loads(out)['body'] or ''
-    except (ValueError, KeyError, TypeError): return unread
+    except (ValueError, KeyError, TypeError): return None
     return [l.strip() for l in body.splitlines() if l.strip().startswith((WALK_PREFIX, 'MIGRATION: yes'))]
 def route_of(line): return line[len(WALK_PREFIX):].strip() if line.startswith(WALK_PREFIX) else line.strip()
 def pr_head(pr):
