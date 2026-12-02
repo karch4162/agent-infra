@@ -129,6 +129,10 @@ test('a session worktree shares the base checkout semantic cache', t => {
   assert.ok(existsSync(join(init.vault.path, rel, 'session.json')), 'a session extraction lands in the base cache');
   assert.equal(git(s.path, 'status', '--porcelain'), '', 'the link leaves the session clean');
   assert.equal(f.run('session', 'start', '--session', 'cache-one').exit, 0, 'resuming over the link is idempotent');
+  // The documented cleanup must unlink the junction, never walk it into the base.
+  git(init.vault.path, 'worktree', 'remove', s.path);
+  assert.ok(existsSync(join(init.vault.path, rel, 'base.json')), 'git worktree remove leaves the base cache intact');
+  assert.ok(existsSync(join(init.vault.path, rel, 'session.json')));
 });
 
 // The first session on a vault with no cache yet must still share: otherwise its
