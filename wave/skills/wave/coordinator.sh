@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Supervised wave (SPO-640): spawn the workers into one Orca Run, block on their
-# worker_done, merge what the gate proves, then run the walk once nothing is live.
+# worker_done, merge what the gate proves; once nothing is live, walk the gated PRs that
+# asked for a walk on one integration branch and merge the clean ones (INNOV-473).
 #
 #   bash "$WAVE/coordinator.sh" SPO-640 quick:SPO-641 risk:SPO-642   # tier:ISSUE, default normal
 #   bash "$WAVE/coordinator.sh" --resume run_5de25620f335            # continue after a crash
@@ -15,8 +16,9 @@
 #
 # Human-gated by rule, never merged here: TIER risk, MIGRATION: yes, a fallback
 # reviewer, a tie-break, a worker question. Those PRs get the wave-held label.
-# The walk (step 3.5) runs only when worker-list shows nothing live: the walker owns
-# the shared database, and that ordering is the whole safety argument.
+# The pre-merge walk runs only when worker-list shows nothing live: the walker owns
+# the shared database, and that ordering is the whole safety argument. A PR that asked
+# for a walk is never merged unwalked: a BLOCKED walk holds it.
 # Known limits (v1): a worker that dies without worker_done leaves the loop waiting
 # (resolve it with worker-stop/abandon per the Orca recovery reference, then --resume);
 # an issue held on a question stays held after the human answers (merge it by hand).
@@ -61,6 +63,8 @@ done
 
 # --- wait / gate / merge loop -----------------------------------------------
 export RUN STATE REPO_ID WAVE_HOME MAIN_CHECKOUT BASE_BRANCH WAVE_BASE WAVE_TRACKER WAVE_STATE_START WAVE_STATE_DONE
+# A gated PR whose body names routes to walk waits for the walk only where this exists.
+WALK_SH="$ROOT/.claude/wave/walk.sh"; export WALK_SH
 # The tracker adapter (jira_tracker.tracker_for, same as the tick) reads the queue, site
 # and ClickUp list from the file; python on Windows needs the native path.
 WAVE_CONFIG="$(cygpath -m "$WAVE_CONFIG" 2>/dev/null || echo "$WAVE_CONFIG")"; export WAVE_CONFIG
@@ -72,12 +76,14 @@ export WAVE_TURN_END_GRACE_MIN
 # as if the wave had settled, while every worker was still running unsupervised.
 python "$WAVE_HOME_NATIVE/autonomy/coordinator_loop.py" || { echo "wave: coordinator loop crashed (traceback above); workers are unsupervised. Fix, then: bash \"\$WAVE/coordinator.sh\" --resume $RUN" >&2; exit 1; }
 
-# --- walk, sweep, report (only when nothing is live) -------------------------
+# --- walk, merge the walked, sweep, report (only when nothing is live) -------
 LIVE="$(orca orchestration worker-list --run "$RUN" --terminal-state active --json 2>/dev/null | python -c "import sys,json;print(len(json.load(sys.stdin).get('result',{}).get('workers',[])))" 2>/dev/null || echo "?")"
 [ "$LIVE" = "0" ] || { echo "not walking: worker-list still shows $LIVE active worker(s); resolve, then --resume $RUN" >&2; exit 2; }
+# One walk of every gated PR that asked for one, merged together on wave/integrate-<run>;
+# the clean ones go back through the gate and merge, a finding holds its PR (INNOV-473).
+python "$WAVE_HOME_NATIVE/autonomy/coordinator_loop.py" --walk || { echo "wave: pre-merge walk crashed (traceback above); nothing unwalked was merged. Fix, then: bash \"\$WAVE/coordinator.sh\" --resume $RUN" >&2; exit 1; }
 
 MERGED="$(python -c "import sys,json;print(' '.join(k for k,v in json.load(open(sys.argv[1]))['issues'].items() if v['status']=='merged'))" "$STATE")"
-MERGED_PRS="$(python -c "import sys,json;print(' '.join(str(v['pr']) for v in json.load(open(sys.argv[1]))['issues'].values() if v['status']=='merged'))" "$STATE")"
 
 if [ -n "$MERGED" ]; then
   ( cd "$MAIN_CHECKOUT" && git fetch --prune origin && git switch "$BASE_BRANCH" && git merge --ff-only "$WAVE_BASE" ) \
@@ -90,38 +96,7 @@ if [ -n "$MERGED" ]; then
   done
 fi
 
-WALK_RESULT="skipped (no .claude/wave/walk.sh)"
-if [ -n "$MERGED_PRS" ] && [ -f "$ROOT/.claude/wave/walk.sh" ]; then
-  CHECKLIST="$(for PR in $MERGED_PRS; do
-    (cd "$MAIN_CHECKOUT" && gh pr view "$PR" --json body --jq .body) | grep -E '^(NOT VERIFIED IN BROWSER:|MIGRATION: yes)' | sed "s/^/PR #$PR: /"
-  done)"
-  if [ -z "$CHECKLIST" ]; then
-    WALK_RESULT="skipped (no NOT VERIFIED IN BROWSER or MIGRATION: yes line in merged PRs)"
-  else
-    WALK_NAME="walk-$(date +%F)-${RUN#run_}"
-    WALK_PROMPT="$(DRY_RUN=1 bash "$ROOT/.claude/wave/walk.sh" "$WALK_NAME" <<< "$CHECKLIST")
-You are a dispatched worker: after the DONE - WALK line, send worker_done exactly once per your preamble: --outcome succeeded with the N routes / M findings in the summary, or --outcome failed with the whole BLOCKED line (and every NOT WALKED line) as the summary when you walked nothing."
-    orca orchestration worker-start --run "$RUN" --spec "$WALK_PROMPT" --worktree new-top-level --name "$WALK_NAME" \
-      --repo "id:$REPO_ID" --base-branch "$WAVE_BASE" --agent claude --json >/dev/null \
-      || { echo "walker failed to start; checklist:"; echo "$CHECKLIST"; exit 2; }
-    echo "walker $WALK_NAME started; waiting"
-    WALK_RESULT="walker sent no worker_done"
-    for _ in 1 2 3 4 5 6 7 8; do   # up to 2h; the prompt time-boxes itself at ~45 min
-      OUT="$(orca orchestration check --run "$RUN" --wait --types worker_done --timeout-ms 900000 --json)"
-      WALK_RESULT="$(python -c "
-import sys,json; s=sys.stdin.read(); r=json.loads(s[s.index('{'):]).get('result',{})
-m=[x for x in r.get('messages',[]) if x.get('type')=='worker_done']
-print(m[0].get('body','')[:300] if m else '')
-did=r.get('deliveryId'); print('ACK '+did if did else '')" <<< "$OUT")"
-      ACK="$(sed -n 's/^ACK //p' <<< "$WALK_RESULT")"; WALK_RESULT="$(sed '/^ACK /d;/^$/d' <<< "$WALK_RESULT")"
-      [ -n "$ACK" ] && orca orchestration check --run "$RUN" --ack "$ACK" --timeout-ms 1 --json >/dev/null
-      [ -n "$WALK_RESULT" ] && break
-    done
-    (cd "$MAIN_CHECKOUT" && npm run db:start >/dev/null 2>&1) && WALK_RESULT="$WALK_RESULT | db:start back up" || WALK_RESULT="$WALK_RESULT | db:start NOT confirmed"
-  fi
-fi
-
 # Sweep by the state file, not Orca's lagging PR-state view (INNOV-472): merged and
 # hand-merged held issues lose their worktree; held, open ones keep it for the human. A
 # worktree that would not go is named in the WAVE line, never dropped.
-python "$WAVE_HOME_NATIVE/autonomy/coordinator_loop.py" --finish "$WALK_RESULT"
+python "$WAVE_HOME_NATIVE/autonomy/coordinator_loop.py" --finish

@@ -261,7 +261,7 @@ it to send `worker_done`. The coordinator blocks on those, and on each one runs
 
 | Merged by the coordinator | Held for you (`wave-held` label, worktree kept) |
 |---|---|
-| Every tier on every `TIER` line `quick` or `normal` (the leading `a -> b` chain, so `quick -> normal` merges), `MIGRATION: no`, `REVIEWER: codex-terra`, `REVIEW VERDICT: YES` (every such line, exactly), no `TIE-BREAKER`, every required check green, mergeable | `risk` anywhere in a `TIER` chain (`normal -> risk`, `risk -> normal`) or no tier, `MIGRATION: yes`, a fallback reviewer, `REVIEW VERDICT` `NO` or missing, any `NO ... REVIEW`, a tie-break, a failed check, a worker question, an escalation other than a live worker's turn ending, a second conflict |
+| Every tier on every `TIER` line `quick` or `normal` (the leading `a -> b` chain, so `quick -> normal` merges), `MIGRATION: no`, `REVIEWER: codex-terra`, `REVIEW VERDICT: YES` (every such line, exactly), no `TIE-BREAKER`, every required check green, mergeable; and, for a PR whose body has `NOT VERIFIED IN BROWSER` lines in a repo with `.claude/wave/walk.sh`, a clean pre-merge walk | `risk` anywhere in a `TIER` chain (`normal -> risk`, `risk -> normal`) or no tier, `MIGRATION: yes`, a fallback reviewer, `REVIEW VERDICT` `NO` or missing, any `NO ... REVIEW`, a tie-break, a failed check, a worker question, an escalation other than a live worker's turn ending, a second conflict, a pre-merge walk finding, `NOT WALKED` route or BLOCKED walk, a PR that does not merge onto the integration branch |
 
 Orca escalates every time a worker's turn ends without `worker_done`, which includes a
 Claude worker waiting on a background review or an advisor call. The coordinator checks
@@ -270,13 +270,27 @@ fails) it keeps waiting. It holds at once on any other liveness (`exited`), and 
 waiting worker that has not sent `worker_done` within `WAVE_TURN_END_GRACE_MIN` (default 60)
 minutes of its first turn-end; parked workers are re-checked on every poll (INNOV-464).
 
-A first conflict after a sibling merge gets one rebase on the same terminal. When
-`worker-list` shows nothing live, the coordinator fast-forwards the main checkout,
-comments each merged PR with its `cost.sh` split, builds the walk checklist from the
-merged bodies' `NOT VERIFIED IN BROWSER` and `MIGRATION: yes` lines, runs the repo's
-`.claude/wave/walk.sh` as a supervised worker (skipped when the file or the lines are
-absent), sweeps merged worktrees, and prints one `WAVE ... merged N; held M; walk: ...`
-line. Held PRs are not walked this wave. The sweep reads the run's state file, not Orca's
+A first conflict after a sibling merge gets one rebase on the same terminal.
+
+**Pre-merge walk (INNOV-473).** A PR the gate passes merges at once unless its body has
+`NOT VERIFIED IN BROWSER` lines and the repo has `.claude/wave/walk.sh`; then it waits.
+When `worker-list` shows nothing live, the coordinator merges every waiting PR, in PR
+order, onto one local branch `wave/integrate-<run>` cut from `origin/<base>` (a PR that
+does not merge there is held with the conflicting paths in a comment) and walks that
+branch once with the repo's `walk.sh` as a supervised worker: one walk's cost (db reset,
+dev server, browser) for the whole wave, and it sees what breaks only when siblings land
+together. The walker files nothing; it reports `OK:`, `FINDING:` or `NOT WALKED:` per
+route in its `worker_done`. A finding on a route one PR listed holds that PR with a
+review comment and moves its ticket back; a route several PRs (or none) listed is
+re-walked alone on each candidate's own worktree, and the PRs it reproduces on are held
+(all candidates, when it reproduces on none). A route the walker did not report, a
+BLOCKED walk or a walker that never reports holds every PR it covers: a PR that asked
+for a walk is never merged unwalked. The clean ones get a "walked N routes, 0 findings"
+comment and go back through the gate, which merges only the head the walk saw: a push
+or rebase after the walk holds the PR to be walked again. Then
+the coordinator fast-forwards the main checkout, comments each merged PR with its
+`cost.sh` split, sweeps merged worktrees, and prints one `WAVE ... merged N; held M; walk: ...`
+line. PRs held by the gate are not walked this wave. The sweep reads the run's state file, not Orca's
 PR state (which lags the merge): it removes this repo's worktree named for each merged
 issue (by its Orca identity, never a cross-repo `name:`, and only while it is on the PR's
 head branch, on this machine), plus a
@@ -291,8 +305,8 @@ number and merge sha. Jira goes through `acli`, ClickUp through REST, Linear thr
 `orca linear` (`autonomy/linear_tracker.py`, write-only, coordinator-only). A PR the
 coordinator finds already merged before its gate passed (a self-merge) is held, with
 its ticket left as the worker set it; on `--resume`, a held PR you merged by hand has
-its ticket set back to `WAVE_STATE_DONE` and stays listed as held. A tracker error is logged, never fatal. What is left for you: the held PRs, the
-walker's tickets, and one `/brain:save`.
+its ticket set back to `WAVE_STATE_DONE` and stays listed as held. A tracker error is logged, never fatal. What is left for you: the held PRs (walk
+findings are review comments on them), and one `/brain:save`.
 
 ## What makes an issue `agent-ready`
 

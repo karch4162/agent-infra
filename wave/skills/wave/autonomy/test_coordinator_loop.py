@@ -581,6 +581,260 @@ class Sweep(unittest.TestCase):
         cl.take_lock(); cl.drop_lock()      # released: the next loop takes it
         self.assertTrue(Path(cl.LOCK).exists())
 
+class WalkPhase(unittest.TestCase):
+    """INNOV-473: a gated PR that asks for a walk merges only after a clean pre-merge walk, done
+    once for the whole wave on an integration branch (Mason's 2026-11-30 decision on the ticket,
+    which replaces one walk per PR, serialized)."""
+
+    BODIES = {12: "## Wave\nTIER: normal\nNOT VERIFIED IN BROWSER: /admin/users\r\n",
+              13: "## Wave\nTIER: normal\nNOT VERIFIED IN BROWSER: /orgs\nNOT VERIFIED IN BROWSER: /admin/users\n",
+              14: "## Wave\nTIER: normal\n"}
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        walk_sh = self.tmp / "walk.sh"; walk_sh.write_text("#!/bin/sh\n", encoding="utf-8")
+        self.summaries = {}        # walker worktree place ("integration" or identity key) -> (outcome, body)
+        self.started, self.gh_calls, self.git_calls, self.tracked, self.ran = [], [], [], [], []
+        self.conflict = set()      # PRs whose merge onto the integration branch conflicts
+        self.heads = {}            # PR -> headRefOid override (default sha<PR>, what was walked)
+        self.bodies = dict(self.BODIES)
+        for target in (mock.patch.object(cl, "STATE", str(self.tmp / "state.json")),
+                       mock.patch.object(cl, "LOCK", str(self.tmp / "state.json.lock")),mock.patch.object(cl, "WALK_SH", str(walk_sh)),
+                       mock.patch.object(cl, "RUN", "run_abc"),
+                       mock.patch.object(cl, "BASE", "main"),
+                       mock.patch.object(cl, "REPO", "r1"),
+                       mock.patch.object(cl, "oj", self.fake_oj),
+                       mock.patch.object(cl, "gh", self.fake_gh),
+                       mock.patch.object(cl, "git", self.fake_git),
+                       mock.patch.object(cl, "repo_worktrees", lambda: [wt("r1", "abc-12"), wt("r1", "abc-13")]),
+                       mock.patch.object(cl, "log", lambda *a: None),
+                       mock.patch.object(cl, "track", lambda k, **kw: self.tracked.append((k, kw))),
+                       mock.patch.object(cl.subprocess, "run", self.fake_run),
+                       mock.patch.object(cl.time, "sleep", lambda s: None)):
+            target.start(); self.addCleanup(target.stop)
+        cl.WALKERS.clear(); self.addCleanup(cl.WALKERS.clear)
+
+    def fake_run(self, args, **kw):
+        self.ran.append(args)
+        if args[:2] == ["bash", cl.WALK_SH]:
+            return types.SimpleNamespace(returncode=0, stdout="WALK PROMPT\n" + kw["input"], stderr="")
+        return types.SimpleNamespace(returncode=0, stdout="", stderr="")   # gh pr review / merge, npm
+
+    def fake_gh(self, *args):
+        self.gh_calls.append(args)
+        if args[:2] == ("pr", "view") and "body" in args:
+            body = self.bodies[int(args[2])]
+            return "" if body is None else json.dumps({"body": body})
+        if args[:2] == ("pr", "view") and "headRefOid" in args:
+            return json.dumps({"headRefOid": self.heads.get(int(args[2]), f"sha{args[2]}")})
+        if args[:2] == ("pr", "view") and "state" in args:
+            return json.dumps({"state": "OPEN"})
+        return ""
+
+    def fake_git(self, *args, cwd=None):
+        self.git_calls.append(args)
+        out, rc = "", 0
+        if args[0] == "fetch" and args[-1].startswith("pull/"):
+            self.fetched = int(args[-1].split("/")[1])
+        if args[0] == "merge" and args[1] == "--no-ff" and self.fetched in self.conflict:
+            rc = 1
+        if args[0] == "diff":
+            out = "app/page.tsx\n"
+        if args[0] == "rev-parse":
+            out = f"sha{self.fetched}\n"
+        return types.SimpleNamespace(returncode=rc, stdout=out, stderr="")
+
+    def fake_oj(self, *args):
+        if args[:2] == ("orchestration", "worker-start"):
+            wt_ = args[args.index("--worktree") + 1]
+            place = "integration" if wt_ == "new-top-level" else wt_.split(":", 1)[1]
+            self.started.append((place, args[args.index("--spec") + 1],
+                                 args[args.index("--base-branch") + 1] if "--base-branch" in args else None))
+            self.pending = (f"wd{len(self.started)}", place)
+            return {"dispatchId": self.pending[0]}
+        if args[:2] == ("orchestration", "check") and "--wait" in args:
+            dispatch, place = self.pending
+            outcome, body = self.summaries[place]
+            noise = {"type": "worker_done", "body": "late", "payload": {"dispatchId": "someone-else", "outcome": "succeeded"}}
+            return {"deliveryId": "dl", "messages": [noise, {"type": "worker_done", "body": body,
+                                                             "payload": {"dispatchId": dispatch, "outcome": outcome}}]}
+        return {}
+
+    def state(self, *prs):
+        return {"run": "run_abc", "issues": {f"ABC-{p}": dict(issue(pr=p), dispatch=f"d{p}", task=f"t{p}", slug=f"abc-{p}")
+                                             for p in prs}}
+
+    def settle(self, d, verdict="MERGE"):
+        with mock.patch.object(cl, "gate", lambda pr: verdict):
+            cl.settle(d)
+        return {k: v["status"] for k, v in d["issues"].items()}
+
+    def gated(self, *prs):
+        d = self.state(*prs)
+        self.assertEqual(set(self.settle(d).values()) - {"merged"}, {"walk"})
+        return d
+
+    def comments(self, pr):
+        return [a[a.index("--body") + 1] for a in self.gh_calls if a[:2] == ("pr", "comment") and a[2] == str(pr)] \
+            + [a[a.index("--body") + 1] for a in self.ran if a[:3] == ["gh", "pr", "review"] and a[3] == str(pr)]
+
+    def labelled(self, pr):
+        return ("pr", "edit", str(pr), "--add-label", "wave-held") in self.gh_calls
+
+    def test_gate_parks_walk_prs_and_merges_the_rest_at_once(self):
+        d = self.state(12, 14)
+        self.assertEqual(self.settle(d), {"ABC-12": "walk", "ABC-14": "merged"})
+        self.assertEqual(d["issues"]["ABC-12"]["walkLines"], ["NOT VERIFIED IN BROWSER: /admin/users"])
+        self.assertFalse([a for a in self.ran if a[:3] == ["gh", "pr", "merge"] and a[3] == "12"])
+
+    def test_without_walk_sh_a_walk_line_merges_on_the_gate(self):
+        with mock.patch.object(cl, "WALK_SH", str(self.tmp / "missing.sh")):
+            self.assertEqual(self.settle(self.state(12)), {"ABC-12": "merged"})
+
+    def test_no_walk_pr_is_a_no_op(self):
+        d = self.state(14); d["issues"]["ABC-14"]["status"] = "merged"
+        self.assertEqual(cl.walk_phase(d), "")
+        self.assertEqual((self.git_calls, self.started), ([], []))
+
+    def test_clean_walk_is_one_walker_on_one_integration_branch_then_merges(self):
+        d = self.gated(12, 13)
+        self.summaries["integration"] = ("succeeded", "DONE - WALK - 2 routes, 0 findings\nOK: /admin/users\nOK: /orgs")
+        result = cl.walk_phase(d)
+        self.assertEqual(len(self.started), 1)                  # combined, not one walker per PR
+        place, spec, base = self.started[0]
+        self.assertEqual(base, "wave/integrate-abc")
+        self.assertIn("PR #12: NOT VERIFIED IN BROWSER: /admin/users", spec)
+        self.assertIn("PR #13: NOT VERIFIED IN BROWSER: /orgs", spec)
+        self.assertIn("PRE-MERGE WALK", spec)
+        self.assertIn(("worktree", "add", "-f", "-B", "wave/integrate-abc"), [a[:5] for a in self.git_calls])
+        self.assertEqual({k: v["status"] for k, v in d["issues"].items()}, {"ABC-12": "done", "ABC-13": "done"})
+        self.assertIn("walked 2 routes on the integration branch wave/integrate-abc, 0 findings", self.comments(12)[0])
+        self.assertIn("2 clean, 0 held", result)
+        self.assertEqual(self.settle(d), {"ABC-12": "merged", "ABC-13": "merged"})   # walked: no second park
+
+    def test_walked_pr_gets_a_fresh_pending_clock(self):
+        # B's mergeable reads UNKNOWN right after A merges; an old doneAt would hold B at once
+        d = self.gated(12)
+        d["issues"]["ABC-12"]["doneAt"] = 0
+        self.summaries["integration"] = ("succeeded", "OK: /admin/users")
+        cl.walk_phase(d)
+        self.assertEqual(self.settle(d, "PENDING: mergeable UNKNOWN"), {"ABC-12": "done"})
+        self.assertEqual(self.settle(d), {"ABC-12": "merged"})
+
+    def test_finding_on_one_prs_route_holds_that_pr_with_a_review_and_merges_the_other(self):
+        d = self.gated(12, 13)
+        self.summaries["integration"] = ("succeeded", "OK: /admin/users\n"
+                                         "FINDING: /orgs - open the list; observed: 500; expected: the org table")
+        cl.walk_phase(d)
+        v = d["issues"]["ABC-13"]
+        self.assertEqual((v["status"], d["issues"]["ABC-12"]["status"]), ("held", "done"))
+        self.assertIn("observed: 500", v["reason"])
+        self.assertTrue(self.labelled(13)); self.assertFalse(self.labelled(12))
+        self.assertTrue([a for a in self.ran if a[:4] == ["gh", "pr", "review", "13"]])
+        self.assertIn(("ABC-13", {"status": None, "comment": f"wave: held (PR #13) - {v['reason']}"}), self.tracked)
+        self.assertEqual(len(self.started), 1)                  # one PR listed it: no re-walk
+
+    def test_blocked_walk_holds_every_walk_pr_with_the_blocked_line(self):
+        d = self.gated(12, 13)
+        self.summaries["integration"] = ("failed", "DONE - WALK - BLOCKED - no browser: tab create refused")
+        result = cl.walk_phase(d)
+        for pr in (12, 13):
+            self.assertEqual(d["issues"][f"ABC-{pr}"]["status"], "held")
+            self.assertIn("BLOCKED - no browser", self.comments(pr)[0])
+            self.assertTrue(self.labelled(pr))
+        self.assertIn("BLOCKED", result)
+
+    def test_unreported_route_fails_closed(self):
+        # negative control: a "succeeded" walker that names no route never clears a PR
+        for body in ("", "DONE - WALK - 2 routes, 0 findings", "OK: /admin/users"):
+            with self.subTest(body=body):
+                d = self.gated(12, 13)
+                self.summaries["integration"] = ("succeeded", body)
+                cl.walk_phase(d)
+                self.assertEqual(d["issues"]["ABC-13"]["status"], "held")
+                self.assertIn("NOT WALKED: /orgs", self.comments(13)[-1])
+                self.assertEqual(d["issues"]["ABC-12"]["status"], "done" if body.startswith("OK") else "held")
+
+    def test_shared_route_finding_is_rewalked_on_each_branch_and_held_where_it_reproduces(self):
+        d = self.gated(12, 13)
+        self.summaries["integration"] = ("succeeded", "OK: /orgs\nFINDING: /admin/users - save; observed: 403; expected: saved")
+        self.summaries["r1-abc-12"] = ("succeeded", "FINDING: /admin/users - save; observed: 403; expected: saved")
+        self.summaries["r1-abc-13"] = ("succeeded", "OK: /admin/users")
+        cl.walk_phase(d)
+        self.assertEqual([s[0] for s in self.started], ["integration", "r1-abc-12", "r1-abc-13"])
+        self.assertIn("PR #12: NOT VERIFIED IN BROWSER: /admin/users", self.started[1][1])
+        self.assertEqual({k: v["status"] for k, v in d["issues"].items()}, {"ABC-12": "held", "ABC-13": "done"})
+
+    def test_unattributable_finding_holds_every_candidate(self):
+        d = self.gated(12, 13)
+        self.summaries["integration"] = ("succeeded", "OK: /orgs\nOK: /admin/users\n"
+                                         "FINDING: /settings - open; observed: blank; expected: the form")
+        self.summaries["r1-abc-12"] = self.summaries["r1-abc-13"] = ("succeeded", "OK: /settings")
+        cl.walk_phase(d)
+        self.assertEqual(len(self.started), 3)                  # a route no PR listed: both re-walked
+        self.assertEqual({v["status"] for v in d["issues"].values()}, {"held"})
+
+    def test_integration_conflict_holds_that_pr_with_its_paths_and_walks_the_rest(self):
+        d = self.gated(12, 13)
+        self.conflict = {13}
+        self.summaries["integration"] = ("succeeded", "OK: /admin/users")
+        cl.walk_phase(d)
+        self.assertEqual({k: v["status"] for k, v in d["issues"].items()}, {"ABC-12": "done", "ABC-13": "held"})
+        self.assertIn("app/page.tsx", self.comments(13)[0])
+        self.assertIn(("merge", "--abort"), [a[:2] for a in self.git_calls])
+        self.assertNotIn("PR #13", self.started[0][1])
+
+    def test_head_moved_after_the_walk_is_held_not_merged(self):
+        # a push, or the CONFLICT rebase, after the walk: what lands would not be what was walked
+        d = self.gated(12)
+        self.summaries["integration"] = ("succeeded", "OK: /admin/users")
+        cl.walk_phase(d)
+        self.assertEqual(d["issues"]["ABC-12"]["walkedHead"], "sha12")
+        self.heads[12] = "sha-rebased"
+        self.assertEqual(self.settle(d), {"ABC-12": "held"})
+        self.assertIn("head moved", d["issues"]["ABC-12"]["reason"])
+
+    def test_unreadable_body_holds_the_pr(self):
+        # gh failed (empty stdout): neither merged unwalked nor walked on a route it never named
+        self.bodies[14] = None
+        d = self.state(14)
+        self.assertEqual(self.settle(d), {"ABC-14": "held"})
+        self.assertIn("body unreadable", d["issues"]["ABC-14"]["reason"])
+        self.assertTrue(self.labelled(14))
+
+    def test_a_blocked_rewalk_never_lets_an_ok_sibling_clear_an_unexplained_finding(self):
+        d = self.gated(12, 13)
+        self.summaries["integration"] = ("succeeded", "OK: /orgs\nFINDING: /admin/users - save; observed: 403; expected: saved")
+        self.summaries["r1-abc-12"] = ("failed", "DONE - WALK - BLOCKED - db:reset: refused")
+        self.summaries["r1-abc-13"] = ("succeeded", "OK: /admin/users")
+        cl.walk_phase(d)
+        self.assertEqual({v["status"] for v in d["issues"].values()}, {"held"})
+
+    def test_a_hold_is_saved_before_the_walker_starts(self):
+        d = self.gated(12, 13)
+        self.conflict = {12}
+        seen = []
+
+        def walker(*a):
+            seen.append(cl.load()["issues"]["ABC-12"]["status"])
+            return "succeeded", "OK: /orgs\nOK: /admin/users"
+        with mock.patch.object(cl, "run_walker", walker):
+            cl.walk_phase(d)
+        self.assertEqual(seen, ["held"])
+        self.assertEqual(d["issues"]["ABC-13"]["status"], "done")
+
+    def test_walk_records_the_result_and_restarts_the_database_only_after_a_walker(self):
+        cl.save(self.state(14))
+        cl.walk()
+        self.assertNotIn("npm run db:start", self.ran)
+        self.assertNotIn("walk", cl.load())
+        d = self.gated(12); cl.save(d)
+        self.summaries["integration"] = ("succeeded", "OK: /admin/users")
+        cl.walk()
+        self.assertIn("npm run db:start", self.ran)
+        self.assertIn("db:start back up", cl.load()["walk"])
+
+
 def wt(repo, name, main=False, branch=None, host="local"):
     return {"worktreeId": f"{repo}::/w/{name}", "displayName": name, "isMainWorktree": main, "hostId": host,
             "branch": f"refs/heads/{branch or 'wave/' + name}", "identity": {"key": f"{repo}-{name}"},
