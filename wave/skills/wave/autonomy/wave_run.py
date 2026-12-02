@@ -4,6 +4,7 @@
   python wave_run.py precheck --trigger intake|scheduled|owner   # gates only; exit 3 = skip
   python wave_run.py run      --trigger intake|scheduled|owner   # gates, then one tick per repo
   python wave_run.py status                                      # machine-wide counts, no changes
+  python wave_run.py stop-check                                  # exit 3 while the STOP file exists
 
 The control folder (--control, else WAVE_CONTROL_DIR, else ~/Projects/wave-control) holds
 only config.env and state/. A scheduler (an Orca automation by default) calls this through
@@ -77,6 +78,13 @@ def today() -> str:
 
 def default_control() -> Path:
     return Path(os.environ.get("WAVE_CONTROL_DIR") or Path(os.path.expanduser("~")) / "Projects" / "wave-control")
+
+
+def stop_file(control: Path | None = None) -> Path:
+    """The control folder's STOP file. Firings and spawns refuse while it exists, and a running
+    worker ends at its next step boundary (worker_step_commit.py, INNOV-454)."""
+    control = control or default_control()
+    return control / (load_config_env(control / "config.env").get("STOP_FILE") or DEFAULTS["STOP_FILE"])
 
 
 class Config:
@@ -234,7 +242,9 @@ class Control:
             args.append("--execute")
         try:
             # The tick reads WAVE_TRIGGER: without it an owner run picked like a scheduled one.
-            p = subprocess.run(args, cwd=str(repo), env={**os.environ, **env_over, "WAVE_TRIGGER": trigger},
+            # WAVE_CONTROL_DIR: --control must reach the tick's STOP checks and its workers (INNOV-454).
+            p = subprocess.run(args, cwd=str(repo), env={**os.environ, **env_over, "WAVE_TRIGGER": trigger,
+                                                     "WAVE_CONTROL_DIR": str(self.cfg.control)},
                                capture_output=True, text=True,
                                encoding="utf-8", errors="replace", timeout=self.cfg.tick_timeout_s)
         except subprocess.TimeoutExpired:
@@ -276,7 +286,7 @@ class Control:
             self.audit({"run_id": run_id, "stage": "start", "trigger": trigger, "repos": [str(r) for r in cfg.repos]})
             for repo in cfg.repos:
                 if cfg.stop_file.exists():
-                    lines.append(f"- STOP file appeared: halted before {repo.name}; running workers are left to finish")
+                    lines.append(f"- STOP file appeared: halted before {repo.name}; running workers end after their current step")
                     self.audit({"run_id": run_id, "stage": "stop", "repo": str(repo), "decision": "halt"})
                     break
                 if not (self.wave_dir(repo) / "config.env").exists():
@@ -377,10 +387,14 @@ def tick_notices(stdout: str) -> list[str] | None:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="wave run: the control folder's one entrypoint")
-    ap.add_argument("command", choices=["precheck", "run", "status"])
+    ap.add_argument("command", choices=["precheck", "run", "status", "stop-check"])
     ap.add_argument("--trigger", choices=TRIGGERS)
     ap.add_argument("--control", default=None, help="control folder (default: WAVE_CONTROL_DIR or ~/Projects/wave-control)")
     a = ap.parse_args(argv)
+    if a.command == "stop-check":   # spawn.sh's guard: exit 3 while STOP exists, before any config check
+        f = stop_file(Path(a.control) if a.control else None)
+        print(f"stop file: {'PRESENT ' + str(f) if f.exists() else 'absent'}")
+        return EXIT_SKIP if f.exists() else EXIT_OK
     ctl = Control(Config(Path(a.control) if a.control else default_control()))
     if a.command == "status":
         return ctl.status()

@@ -25,6 +25,8 @@ trap 'rm -rf "$BOX"' EXIT
 git -C "$BOX" init -q -b trunk
 export WAVE_REPO
 WAVE_REPO="$(cygpath -m "$BOX" 2>/dev/null || echo "$BOX")"
+# STOP lives in a machine-wide control folder; never read the real one (INNOV-454).
+export WAVE_CONTROL_DIR="$WAVE_REPO/no-control"
 
 status=0
 for suite in test_wave_autonomy.py test_wave_infra_blockers.py test_coordinator_loop.py; do

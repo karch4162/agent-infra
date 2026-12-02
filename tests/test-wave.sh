@@ -22,6 +22,8 @@ FAILED=0
 TMPROOT="$(mktemp -d)"
 cleanup() { rm -rf "$TMPROOT" 2>/dev/null || true; }
 trap cleanup EXIT
+# STOP lives in a machine-wide control folder; never read the real one (INNOV-454).
+export WAVE_CONTROL_DIR="$TMPROOT/no-control"
 
 pass() { PASSED=$((PASSED + 1)); echo "PASS $1"; }
 fail() {
@@ -551,6 +553,44 @@ assert_contains "supervised/worker-done" "$out" "worker_done"
 assert_contains "supervised/outcome" "$out" "--outcome succeeded"
 assert_contains "supervised/pr-in-summary" "$out" "PR #<n>"
 assert_contains "supervised/failed" "$out" "--outcome failed"
+
+echo "--- 30b. STOP: step commits in every runtime, a safe point, and no spawn while STOP exists (INNOV-454) ---"
+new_sandbox "$JIRA_CONFIG"
+spawn_dry >/dev/null
+out="$(cat "$BOX/out.txt")"
+# Orca workers had no step boundary at all: the STOP check rides on the step commit.
+assert_contains "stop/orca-step-commit" "$out" "worker_step_commit.py"
+assert_contains "stop/orca-keys-on-line" "$out" "line starting
+   STOP:"
+assert_contains "stop/no-pr" "$out" "open no PR"
+# STOP during the gate or review, after the last step commit, must still stop the PR.
+assert_contains "stop/pre-pr-check" "$(sed -n '/^5\. /,/End the PR body/p' <<<"$out")" "step pre-pr"
+assert_contains "stop/orca-record" "$out" "put that line in the worktree comment"
+assert_not_contains "stop/unsupervised-no-worker-done" "$out" "worker_done"
+spawn_dry WAVE_RUN=run_test >/dev/null
+assert_contains "stop/supervised-body" "$(cat "$BOX/out.txt")" 'containing "stopped by STOP" as stopped'
+spawn_dry WAVE_RUNTIME=direct >/dev/null
+assert_contains "stop/direct-record" "$(cat "$BOX/out.txt")" "write that line to"
+# The guard sits past DRY_RUN; WAVE_RUN+direct fails right after it, so neither case spawns.
+CTL="$BOX/control"; mkdir -p "$CTL"
+st=0; (cd "$BOX" && WAVE_CONTROL_DIR="$CTL" WAVE_RUNTIME=direct WAVE_RUN=run_x bash "$WAVE/spawn.sh" ABC-7) >"$BOX/out.txt" 2>&1 || st=$?
+assert_eq "stop-guard/absent-exit" "1" "$st"
+assert_contains "stop-guard/absent-passes" "$(cat "$BOX/out.txt")" "needs WAVE_RUNTIME=orca"
+: >"$CTL/STOP"
+st=0; (cd "$BOX" && WAVE_CONTROL_DIR="$CTL" WAVE_RUNTIME=direct WAVE_RUN=run_x bash "$WAVE/spawn.sh" ABC-7) >"$BOX/out.txt" 2>&1 || st=$?
+assert_eq "stop-guard/present-exit" "1" "$st"
+assert_contains "stop-guard/present-refuses" "$(cat "$BOX/out.txt")" "STOP file present"
+assert_not_contains "stop-guard/present-stops-first" "$(cat "$BOX/out.txt")" "needs WAVE_RUNTIME=orca"
+# The repo's own config.env must not move the operator's kill switch (it is sourced after).
+printf 'WAVE_CONTROL_DIR=%s\n' "$BOX/elsewhere" >>"$BOX/.claude/wave/config.env"
+st=0; (cd "$BOX" && WAVE_CONTROL_DIR="$CTL" WAVE_RUNTIME=direct WAVE_RUN=run_x bash "$WAVE/spawn.sh" ABC-7) >"$BOX/out.txt" 2>&1 || st=$?
+assert_contains "stop-guard/repo-config-cannot-move-it" "$(cat "$BOX/out.txt")" "STOP file present"
+# An Orca worker's shell has no WAVE_* env: a non-default folder is spelled into its step command.
+spawn_dry WAVE_CONTROL_DIR="$CTL" >/dev/null
+# As an argument, not an env prefix: a Codex worker runs the command in PowerShell.
+assert_contains "stop/control-in-step-command" "$(cat "$BOX/out.txt")" "<plan|implement|test|review-fix> --control \""
+(cd "$BOX" && env -u WAVE_CONTROL_DIR DRY_RUN=1 bash "$WAVE/spawn.sh" ABC-7) >"$BOX/out.txt" 2>&1
+assert_not_contains "stop/default-control-not-spelled" "$(cat "$BOX/out.txt")" "--control"
 
 echo "--- 31. cost.sh finds worktrees via Orca, not the checkout's parent dir (INNOV-406) ---"
 new_sandbox ""

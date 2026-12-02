@@ -112,6 +112,13 @@ class CoordinatorTracker(unittest.TestCase):
                 self.assertIn("HOLD: TIER risk", comments[0])
                 self.assertIn("#12", comments[0])
 
+    def test_stop_hold_comments_but_leaves_the_ticket_in_progress(self):
+        # the STOP-ended worker left the ticket In Progress for a later run; WAVE_STATE_HELD must not move it
+        os.environ["WAVE_STATE_HELD"] = "On Hold"
+        self.use("jira")
+        cl.track_hold("ABC-7", dict(issue(status="held", pr=None), reason="stopped by STOP after step test; branch b pushed"))
+        self.assertEqual(self.calls(), [("comment", "ABC-7", "wave: held - stopped by STOP after step test; branch b pushed")])
+
     def test_hold_state_prefers_wave_state_held(self):
         os.environ["WAVE_STATE_HELD"] = "On Hold"
         self.use("jira")
@@ -263,6 +270,21 @@ class TurnEndEscalation(unittest.TestCase):
             cl.settle(self.d)
         self.assertEqual(seen, [303])
         self.assertEqual(v["status"], "merged")
+
+    def test_worker_ended_by_stop_is_held_as_stopped_not_failed(self):
+        # INNOV-454: a worker that ended at a step boundary on STOP is parked on purpose
+        line = "stopped by STOP after step implement; branch wave/abc-7 NOT pushed (no remote)"
+        control = Path(tempfile.mkdtemp())
+        os.environ["WAVE_CONTROL_DIR"] = str(control)
+        v = self.send("worker_done", "ABC-7: " + line, outcome="failed")   # no STOP file: the phrase is not proof
+        self.assertEqual(v["reason"], "worker failed: ABC-7: " + line)
+        (control / "STOP").write_text("", encoding="utf-8")
+        self.d = {"issues": {"ABC-7": issue(status="running", pr=None)}}
+        v = self.send("worker_done", "ABC-7: " + line, outcome="failed")
+        self.assertEqual((v["status"], v["reason"], v["pr"]), ("held", line, None))   # a failed push stays visible
+        self.d = {"issues": {"ABC-7": issue(status="running", pr=None)}}
+        v = self.send("worker_done", "NO PR - review NO after 2 rounds", outcome="failed")
+        self.assertEqual(v["reason"], "worker failed: NO PR - review NO after 2 rounds")
 
     def test_worker_no_longer_live_is_held(self):
         self.liveness = "exited"

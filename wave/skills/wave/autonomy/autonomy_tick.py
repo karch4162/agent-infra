@@ -51,6 +51,7 @@ from daily_cap import ET, RunLock, record_start  # noqa: E402
 from grok_challenge import run_grok_challenge  # noqa: E402
 from model_roles import AGENT_MODEL, role_models  # noqa: E402
 from plan_step import run_plan_loop, write_plan_artifacts  # noqa: E402
+from wave_run import stop_file  # noqa: E402
 from worker_runtime import DirectWorkerRuntime, OrcaWorkerRuntime, WorkerError, codex_inherits_all, orca_worker_state, _orca, build_claude_reviewer_cmd, build_codex_reviewer_cmd, _resolve_agent_bin, pid_alive  # noqa: E402
 
 LIVE = {"running", "starting"}
@@ -334,7 +335,11 @@ class Tick:
                 else:
                     summary = (path.parent / "summary.md")
                     why = "worker exited without a PR"
-                    if summary.exists() and "NO PR" in summary.read_text(encoding="utf-8", errors="replace"):
+                    text = summary.read_text(encoding="utf-8", errors="replace") if summary.exists() else ""
+                    stop = [ln.strip() for ln in text.splitlines() if "stopped by STOP" in ln]
+                    if stop:   # parked at a step boundary (INNOV-454); the line says whether the branch was pushed
+                        why = stop[0][stop[0].index("stopped by STOP"):][:200]
+                    elif "NO PR" in text:
                         why = "worker ended with NO PR (see summary.md)"
                     st.update(state="done_held", hold_reason=why)
                     self.ev(ticket, "held", reason=why)
@@ -478,6 +483,9 @@ class Tick:
         return review
 
     def spawn(self, lock: RunLock) -> None:
+        if stop_file().exists():   # a tick run outside wave_run must honour the kill switch too (INNOV-454)
+            self.notice(f"STOP file present ({stop_file()}): no new workers")
+            return
         # wave_run passes the firing's trigger; only "owner" lifts the scheduled limits.
         trigger = "owner" if os.environ.get("WAVE_TRIGGER") == "owner" else "scheduled"
         rep = run_watch(wave_dir=self.wave_dir, dry_run=not self.execute, execute=self.execute,
@@ -537,6 +545,9 @@ class Tick:
                     allow.write_text(",".join(self.cfg.allowed_models) + "\n", encoding="utf-8")
                 else:
                     allow.unlink(missing_ok=True)
+                if stop_file().exists():   # STOP can appear mid-tick: a plan loop runs up to 15 min per pick
+                    self.notice(f"STOP file present ({stop_file()}): {pick.ticket_id} and later picks not started")
+                    return
                 rec = use.spawn(ticket_id=pick.ticket_id, prompt=prompt, agent=agent, model=model)
             except WorkerError as e:
                 self.ev(pick.ticket_id, "spawn_failed", error=str(e)[:300])

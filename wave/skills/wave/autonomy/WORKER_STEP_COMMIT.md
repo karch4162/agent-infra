@@ -11,3 +11,8 @@ python "$WAVE_HOME/autonomy/worker_step_commit.py" "$PWD" "$WAVE_TICKET_ID" <ste
 spawn. The commit also records the step in the run's `status.json`, which is the
 heartbeat `wave_status.py` and the tick read. Do not batch unrelated steps into one
 commit. Push when the ticket prompt says to push.
+
+After the commit it checks the wave control folder's `STOP` file (INNOV-454). When it
+exists, it pushes the branch and prints `STOP: stopped by STOP after step <step>; branch
+<branch> pushed` (or `NOT pushed (<why>)`). That line is the worker's cue to stop at this
+safe point: post it on the ticket, open no PR, leave the status, and end.
