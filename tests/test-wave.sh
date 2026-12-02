@@ -587,9 +587,10 @@ st=0; (cd "$BOX" && WAVE_CONTROL_DIR="$CTL" WAVE_RUNTIME=direct WAVE_RUN=run_x b
 assert_contains "stop-guard/repo-config-cannot-move-it" "$(cat "$BOX/out.txt")" "STOP file present"
 # An Orca worker's shell has no WAVE_* env: a non-default folder is spelled into its step command.
 spawn_dry WAVE_CONTROL_DIR="$CTL" >/dev/null
-assert_contains "stop/control-in-step-command" "$(cat "$BOX/out.txt")" "WAVE_CONTROL_DIR=\""
+# As an argument, not an env prefix: a Codex worker runs the command in PowerShell.
+assert_contains "stop/control-in-step-command" "$(cat "$BOX/out.txt")" "<plan|implement|test|review-fix> --control \""
 (cd "$BOX" && env -u WAVE_CONTROL_DIR DRY_RUN=1 bash "$WAVE/spawn.sh" ABC-7) >"$BOX/out.txt" 2>&1
-assert_not_contains "stop/default-control-not-spelled" "$(cat "$BOX/out.txt")" "WAVE_CONTROL_DIR="
+assert_not_contains "stop/default-control-not-spelled" "$(cat "$BOX/out.txt")" "--control"
 
 echo "--- 31. cost.sh finds worktrees via Orca, not the checkout's parent dir (INNOV-406) ---"
 new_sandbox ""

@@ -133,7 +133,7 @@ PROMPT="WAVE WORKER (round $ROUND; tier $TIER; successor opt-in).
 ${PLAN_STEP}2. Work it per CLAUDE.md: TDD, surgical diff, root cause not symptom (grep every
    caller before you edit).
    After each completed step (plan, implement, test, review-fix) run:
-     ${WAVE_CONTROL:+WAVE_CONTROL_DIR=\"$WAVE_CONTROL\" }$WAVE_PY \"$WAVE_HOME_NATIVE/autonomy/worker_step_commit.py\" \"\$PWD\" $ISSUE <plan|implement|test|review-fix>
+     $WAVE_PY \"$WAVE_HOME_NATIVE/autonomy/worker_step_commit.py\" \"\$PWD\" $ISSUE <plan|implement|test|review-fix>${WAVE_CONTROL:+ --control \"$WAVE_CONTROL\"}
    (one commit per step; it is also your heartbeat). If it prints a line starting
    STOP:, the human pulled the wave's kill switch (INNOV-454): your step is committed and
    the branch pushed. Do not start the next step, open no PR, and leave the issue's

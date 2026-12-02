@@ -236,6 +236,17 @@ class StopSafePoint(unittest.TestCase):
         out = self.step()
         self.assertIn("branch wave/abc-7 NOT pushed (", out["stop"])
 
+    def test_cli_control_argument_names_the_folder(self):
+        # the prompt passes a non-default folder as --control: Orca workers have no WAVE_* env
+        other = Path(self.tmp.name) / "other"
+        other.mkdir()
+        (other / "STOP").write_text("", encoding="utf-8")
+        for args, stops in (([], False), (["--control", str(other)], True)):
+            (self.wt / f"c{len(args)}.txt").write_text("x", encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()) as buf:
+                self.assertEqual(self.wsc.main([str(self.wt), "ABC-7", "test", *args]), 0)
+            self.assertEqual("STOP: " in buf.getvalue(), stops, args)
+
     def test_cli_prints_the_stop_line_the_worker_keys_on(self):
         (self.control / "STOP").write_text("", encoding="utf-8")
         (self.wt / "x.txt").write_text("x", encoding="utf-8")

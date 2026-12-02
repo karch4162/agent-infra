@@ -295,7 +295,8 @@ the ticket, opens no PR, leaves the ticket In Progress and ends; a supervised on
 `worker_done --outcome failed` with that line. The coordinator and the tick hold it with that
 line as the reason (it says whether the push landed), comment only, no status move; the
 worktree is kept. A non-default control folder (`WAVE_CONTROL_DIR`, `wave_run.py --control`)
-is spelled into the worker's step command, since an Orca worker's shell has no `WAVE_*` env.
+is passed to the worker's step command as `--control`, since an Orca worker's shell has no
+`WAVE_*` env (an env prefix would not run in a PowerShell Codex worker).
 Removing `STOP` does not resume them: a later explicit run picks the branch up.
 
 The ticket follows the PR through the tick's tracker adapter (`jira_tracker.tracker_for`,
