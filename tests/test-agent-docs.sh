@@ -4,7 +4,7 @@
 # Contract under test: given a covered repo checkout, print the agent guidance
 # files /brain:save step 5b link-notes, one repo-relative path per line, sorted:
 #   - nested CLAUDE.md / AGENTS.md (any depth below the root; the root ones are
-#     not new 5b scope)
+#     not new 5b scope; a subfolder's own root files are, see case 4)
 #   - .claude/skills/**/SKILL.md at any depth
 # Paths are relative to the folder given, so a subPath row gets its subtree only.
 # Tracked files only (git ls-files), so node_modules / build output never count.
@@ -46,14 +46,15 @@ mkrepo "$R1" \
   README.md docs/design.md CLAUDE.md AGENTS.md \
   app/CLAUDE.md feature/pay/AGENTS.md \
   .claude/skills/x/SKILL.md .claude/skills/x/notes.md \
-  kds/.claude/skills/deploy/SKILL.md \
+  kds/.claude/skills/deploy/SKILL.md kds/CLAUDE.md \
   app/src/Main.kt
 # Untracked noise must never be listed.
 mkdir -p "$R1/node_modules/pkg" && printf 'x\n' > "$R1/node_modules/pkg/CLAUDE.md"
 expected=".claude/skills/x/SKILL.md
 app/CLAUDE.md
 feature/pay/AGENTS.md
-kds/.claude/skills/deploy/SKILL.md"
+kds/.claude/skills/deploy/SKILL.md
+kds/CLAUDE.md"
 out="$(bash "$AD" "$R1")"; rc=$?
 assert_eq "nested CLAUDE.md/AGENTS.md and skills SKILL.md listed" "$expected" "$out"
 assert_eq "exit 0" "0" "$rc"
@@ -73,14 +74,16 @@ assert_eq "space path verbatim" "My Module/CLAUDE.md" "$out"
 
 echo "--- 4. subPath row: a subfolder lists only its own subtree, relative to it ---"
 out="$(bash "$AD" "$R1/kds")"
-assert_eq "subfolder scoped" ".claude/skills/deploy/SKILL.md" "$out"
+assert_eq "subfolder scoped, its own root CLAUDE.md included" ".claude/skills/deploy/SKILL.md
+CLAUDE.md" "$out"
 
 echo "--- 5. a tracked file deleted but not committed is not listed ---"
 rm "$R1/app/CLAUDE.md"
 out="$(bash "$AD" "$R1")"
 assert_eq "uncommitted deletion dropped" ".claude/skills/x/SKILL.md
 feature/pay/AGENTS.md
-kds/.claude/skills/deploy/SKILL.md" "$out"
+kds/.claude/skills/deploy/SKILL.md
+kds/CLAUDE.md" "$out"
 
 echo "--- 6. not a git repo -> exit 2 ---"
 mkdir -p "$TMPROOT/notgit"

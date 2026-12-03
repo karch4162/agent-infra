@@ -10,7 +10,7 @@
 #
 # Prints one repo-relative path per line, sorted:
 #   - CLAUDE.md / AGENTS.md below the repo root (the root ones are already
-#     5b's "top-level docs", not new scope)
+#     5b's "top-level docs"; a subPath subfolder's own ones DO count)
 #   - SKILL.md anywhere under a .claude/skills/ directory, at any depth
 # Tracked files only (git ls-files), so node_modules and build output never
 # count. Read-only. None found: empty output, exit 0.
@@ -32,9 +32,13 @@ fi
 # Listed from <repo-checkout> itself, not the git toplevel: a repos.json row
 # with a subPath (INNOV-451) passes CHECKOUT/SUBPATH and gets only that
 # subtree, relative to it. -z keeps paths verbatim (no C-quoting).
+# A subfolder's own CLAUDE.md / AGENTS.md is nested in the real repo, so it
+# counts; only the git toplevel's root files are 5b's existing top-level docs.
+AGENT_MD='/(CLAUDE|AGENTS)\.md$'
+[[ -n "$(git -C "$REPO" rev-parse --show-prefix)" ]] && AGENT_MD='(^|/)(CLAUDE|AGENTS)\.md$'
 git -C "$REPO" ls-files -z \
   | tr '\0' '\n' \
-  | grep -E '(^|/)\.claude/skills/(.*/)?SKILL\.md$|/(CLAUDE|AGENTS)\.md$' \
+  | grep -E '(^|/)\.claude/skills/(.*/)?SKILL\.md$|'"$AGENT_MD" \
   | while IFS= read -r f; do
       # ls-files reads the index: drop a file deleted but not yet committed,
       # or 5b would link-note a source that no longer exists.
