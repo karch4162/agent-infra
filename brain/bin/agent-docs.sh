@@ -35,5 +35,10 @@ fi
 git -C "$REPO" ls-files -z \
   | tr '\0' '\n' \
   | grep -E '(^|/)\.claude/skills/(.*/)?SKILL\.md$|/(CLAUDE|AGENTS)\.md$' \
+  | while IFS= read -r f; do
+      # ls-files reads the index: drop a file deleted but not yet committed,
+      # or 5b would link-note a source that no longer exists.
+      [[ -f "$REPO/$f" ]] && printf '%s\n' "$f"
+    done \
   | LC_ALL=C sort -u
 exit 0

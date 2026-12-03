@@ -75,7 +75,14 @@ echo "--- 4. subPath row: a subfolder lists only its own subtree, relative to it
 out="$(bash "$AD" "$R1/kds")"
 assert_eq "subfolder scoped" ".claude/skills/deploy/SKILL.md" "$out"
 
-echo "--- 5. not a git repo -> exit 2 ---"
+echo "--- 5. a tracked file deleted but not committed is not listed ---"
+rm "$R1/app/CLAUDE.md"
+out="$(bash "$AD" "$R1")"
+assert_eq "uncommitted deletion dropped" ".claude/skills/x/SKILL.md
+feature/pay/AGENTS.md
+kds/.claude/skills/deploy/SKILL.md" "$out"
+
+echo "--- 6. not a git repo -> exit 2 ---"
 mkdir -p "$TMPROOT/notgit"
 bash "$AD" "$TMPROOT/notgit" >/dev/null 2>&1; rc=$?
 assert_eq "non-repo exit 2" "2" "$rc"
