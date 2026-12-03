@@ -58,6 +58,7 @@ LIVE = {"running", "starting"}
 IDLE_NOTICE_S = 20 * 60  # an Orca worker silent this long may be waiting at a prompt
 PENDING_NAME = "closeout-pending.json"  # merges whose closeout has not finished (INNOV-447)
 CLOSEOUT_TIMEOUT_S = 3600
+PAUSED = "auto-merge paused by STOP; gate passed"  # INNOV-481
 
 
 def _kill_tree(p: subprocess.Popen) -> None:
@@ -187,7 +188,7 @@ class Tick:
         self.runs = self.wave_dir / "runs"
         self.auto = self.wave_dir / "autonomy"
         self.auto.mkdir(parents=True, exist_ok=True)
-        self.report: dict[str, Any] = {"ts": _now(), "execute": execute, "events": [], "notices": []}
+        self.report: dict[str, Any] = {"ts": _now(), "execute": execute, "events": [], "notices": [], "paused": []}
         self._slug: str | None = None
         self._tracker = None
         self.merged_this_tick: list[str] = []
@@ -413,6 +414,7 @@ class Tick:
 
     # ---- 4. merge ----------------------------------------------------------------
     def merge(self) -> None:
+        stop = stop_file().exists()  # STOP pauses auto-merges too (INNOV-481): evaluated, never merged
         for path, st in self.statuses():
             if st.get("state") != "challenged":
                 continue
@@ -420,10 +422,22 @@ class Tick:
             res = evaluate_and_maybe_merge(
                 repo=self.repo_slug(), pr=int(st["pr_number"]), rating=st.get("rating") or "",
                 primary_review="", primary_verdict="", challenge=st.get("challenge"),
-                require_challenge=self.cfg.grok_challenge, dry_run=not self.execute)
+                require_challenge=self.cfg.grok_challenge, dry_run=not self.execute or stop)
             self.ev(ticket, "merge", action=res.action, decision=res.decision)
-            if res.action == "merged":
+            if stop and res.action == "dry_run" and res.decision == "MERGE":
+                # stays challenged: the first tick after STOP is removed re-gates and merges it
+                self.report["paused"].append(f"{ticket} {st['pr']}")
+                if self.execute and not st.get("paused_by_stop"):
+                    st["paused_by_stop"] = True
+                    n, slug = str(st["pr_number"]), self.repo_slug()
+                    _sh(["gh", "label", "create", "wave-held", "--repo", slug, "--color", "B60205", "--force"], self.repo)
+                    _sh(["gh", "pr", "edit", n, "--repo", slug, "--add-label", "wave-held"], self.repo)
+                    _sh(["gh", "pr", "comment", n, "--repo", slug, "--body", PAUSED], self.repo)
+                    self.track(ticket, comment=f"wave: {st['pr']} {PAUSED}")
+            elif res.action == "merged":
                 st.update(state="done_merged", note=res.decision)
+                if st.pop("paused_by_stop", None):
+                    _sh(["gh", "pr", "edit", str(st["pr_number"]), "--repo", self.repo_slug(), "--remove-label", "wave-held"], self.repo)
                 self.closeout_pending(ticket, "", int(st["pr_number"]))  # owed before anything else can fail
                 if self.execute:  # and merged on disk, or a crash below leaves a merged PR "challenged"
                     _write(path, st)
@@ -710,7 +724,7 @@ def main(argv: list[str] | None = None) -> int:
     while True:
         rep = Tick(repo=repo, execute=a.execute, log=log).run()
         if not a.loop:
-            print(json.dumps({k: rep[k] for k in ("ts", "execute", "notices")}, indent=2))
+            print(json.dumps({k: rep[k] for k in ("ts", "execute", "notices", "paused")}, indent=2))
             return 0
         time.sleep(a.loop)
 

@@ -64,6 +64,11 @@ boundary, not mid-step: `worker_step_commit.py` commits the step, sees `STOP`, p
 branch and prints a `STOP:` line; the worker comments it on the ticket, opens no PR, leaves
 the ticket In Progress and ends. The tick and the coordinator hold it with that line as the
 reason. `wave_run.py` hands its control folder to the tick as `WAVE_CONTROL_DIR`. Removing `STOP` resumes nothing by itself; a later explicit run picks the branch up.
+STOP also pauses auto-merges (INNOV-481): a tick evaluates a challenged PR without merging it;
+one the policy would merge stays `challenged`, gets the `wave-held` label and the PR comment
+`auto-merge paused by STOP; gate passed` once, and is listed under `paused` in the tick report,
+apart from the held notices. The first tick after `STOP` is removed re-gates it: it merges
+(and loses the label) or is held with the failing reason. Human-gated holds are unchanged.
 
 ## One tick
 

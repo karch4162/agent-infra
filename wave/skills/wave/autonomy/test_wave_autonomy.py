@@ -616,6 +616,70 @@ class WaveRun(unittest.TestCase):
             self.assertEqual(budget_guard._claude_weekly_from_statusline(f), "")   # stale is not headroom
 
 
+class TickPausesMergesUnderStop(unittest.TestCase):
+    """INNOV-481: STOP pauses the tick's auto-merges; the first tick after STOP re-gates them."""
+
+    def _tick(self, td, control, decision="MERGE"):
+        import autonomy_tick
+        wave = Path(td) / ".claude" / "wave"
+        run = wave / "runs" / "ent-1"
+        if not run.exists():
+            run.mkdir(parents=True)
+            (wave / "config.env").write_text("WAVE_TRACKER=jira\n", encoding="utf-8")
+            (run / "status.json").write_text(json.dumps({
+                "ticket_id": "ENT-1", "state": "challenged", "pr": "u/1", "pr_number": 1}), encoding="utf-8")
+        calls, dry = [], []
+
+        def evaluate(**kw):
+            dry.append(kw["dry_run"])
+            if decision != "MERGE":
+                return auto_merge.MergeResult("held", decision, 1, {})
+            return auto_merge.MergeResult("dry_run" if kw["dry_run"] else "merged", "MERGE", 1, {})
+        sh = lambda args, cwd, **kw: (calls.append(args), subprocess.CompletedProcess(args, 0, "", ""))[1]
+        with mock.patch.dict(os.environ, {"WAVE_CONTROL_DIR": str(control)}),              mock.patch.object(autonomy_tick, "_sh", sh),              mock.patch.object(autonomy_tick, "evaluate_and_maybe_merge", evaluate):
+            tick = autonomy_tick.Tick(repo=Path(td), execute=True, log=lambda m: None)
+            tick._slug = "o/r"
+            tick.track = lambda *a, **k: None
+            tick.merge()
+        return tick, calls, dry, json.loads((run / "status.json").read_text(encoding="utf-8"))
+
+    def test_stop_pauses_then_the_next_tick_merges_and_unlabels(self):
+        with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as control:
+            (Path(control) / "STOP").write_text("", encoding="utf-8")
+            tick, calls, dry, st = self._tick(td, control)
+            self.assertEqual(dry, [True])   # never asked to merge for real
+            self.assertEqual(st["state"], "challenged")
+            self.assertTrue(st["paused_by_stop"])
+            self.assertIn(["gh", "pr", "edit", "1", "--repo", "o/r", "--add-label", "wave-held"], calls)
+            self.assertIn(["gh", "pr", "comment", "1", "--repo", "o/r", "--body", "auto-merge paused by STOP; gate passed"], calls)
+            self.assertEqual(tick.report["paused"], ["ent-1 u/1"])
+            _, calls, _, _ = self._tick(td, control)   # still STOP: reported again, not re-commented
+            self.assertFalse([c for c in calls if c[:3] == ["gh", "pr", "comment"]])
+            (Path(control) / "STOP").unlink()
+            tick, calls, dry, st = self._tick(td, control)
+            self.assertEqual(dry, [False])
+            self.assertEqual(st["state"], "done_merged")
+            self.assertNotIn("paused_by_stop", st)
+            self.assertIn(["gh", "pr", "edit", "1", "--repo", "o/r", "--remove-label", "wave-held"], calls)
+            self.assertEqual(tick.report["paused"], [])
+
+    def test_a_paused_pr_whose_check_failed_is_held_with_the_check(self):
+        with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as control:
+            (Path(control) / "STOP").write_text("", encoding="utf-8")
+            self._tick(td, control)
+            (Path(control) / "STOP").unlink()
+            _, calls, _, st = self._tick(td, control, decision="HOLD: check Unit fail")
+            self.assertEqual(st["state"], "done_held")
+            self.assertIn("check Unit fail", st["hold_reason"])
+            self.assertFalse([c for c in calls if "--remove-label" in c])
+
+    def test_no_stop_merges_as_before(self):
+        with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as control:
+            _, calls, dry, st = self._tick(td, control)
+            self.assertEqual((dry, st["state"]), ([False], "done_merged"))
+            self.assertFalse([c for c in calls if "wave-held" in c])
+
+
 class TickIgnoresWalkers(unittest.TestCase):
     def test_walk_runs_are_not_tickets(self):
         # INNOV-446: walker runs share runs/ but have no PR; the tick reported each as "exited without a PR".

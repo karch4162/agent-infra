@@ -24,6 +24,9 @@ import coordinator_loop as cl  # noqa: E402
 import jira_tracker  # noqa: E402
 import linear_tracker  # noqa: E402
 
+# an empty control folder: a real STOP on this machine must not pause the merges these tests expect
+os.environ["WAVE_CONTROL_DIR"] = tempfile.mkdtemp()
+
 CONFIGS = {
     "jira": "WAVE_TRACKER=jira\nWAVE_JIRA_SITE=example.atlassian.net\nWAVE_QUEUE='project = ABC'\n",
     "clickup": "WAVE_TRACKER=clickup\nWAVE_CLICKUP_LIST=901\n",
@@ -192,6 +195,56 @@ class CoordinatorTracker(unittest.TestCase):
         v = self.settle("HOLD: TIER risk")
         self.assertEqual(v["status"], "held")
         self.assertEqual([c[0] for c in self.calls()], ["comment"])
+
+    def test_stop_pauses_a_merge_verdict_and_resume_merges_it(self):
+        # INNOV-481: STOP pauses auto-merge; the PR is labelled and commented, the ticket keeps done
+        self.use("jira")
+        edits, runs = [], []
+        real_gh = self.fake_gh
+        gh = lambda *a: (edits.append(a), real_gh(*a))[1]
+        run = lambda a, **k: (runs.append(a), types.SimpleNamespace(returncode=0))[1]
+        with mock.patch.object(cl, "gh", gh), mock.patch.object(cl.subprocess, "run", run):
+            with mock.patch.object(cl, "stop_present", lambda: True):
+                d = {"issues": {"ABC-7": issue()}}
+                with mock.patch.object(cl, "gate", lambda pr: "MERGE"):
+                    cl.settle(d)
+                v = d["issues"]["ABC-7"]
+                self.assertEqual(v["status"], "paused")
+                self.assertFalse([a for a in runs if a[:3] == ["gh", "pr", "merge"]])
+                self.assertIn(("pr", "edit", "12", "--add-label", "wave-held"), edits)
+                self.assertIn(("pr", "comment", "12", "--body", cl.PAUSED), edits)
+                self.assertNotIn("status", [c[0] for c in self.calls()])
+                out = io.StringIO()
+                with redirect_stdout(out): cl.report(dict(d, run="r1"), "skipped")
+                self.assertIn("paused by STOP 1 (ABC-7 #12;", out.getvalue())
+                self.assertIn("held 0", out.getvalue())
+                cl.reconcile(d)   # a --resume while STOP is still there keeps it paused
+                self.assertEqual(v["status"], "paused")
+            cl.reconcile(d)
+            self.assertEqual(v["status"], "done")
+            with mock.patch.object(cl, "gate", lambda pr: "MERGE"):
+                cl.settle(d)
+            self.assertEqual(v["status"], "merged")
+            self.assertTrue([a for a in runs if a[:3] == ["gh", "pr", "merge"]])
+            self.assertIn(("pr", "edit", "12", "--remove-label", "wave-held"), edits)
+
+    def test_paused_pr_whose_checks_failed_is_held_with_the_check(self):
+        self.use("jira")
+        edits = []
+        real_gh = self.fake_gh
+        with mock.patch.object(cl, "gh", lambda *a: (edits.append(a), real_gh(*a))[1]):
+            d = {"issues": {"ABC-7": dict(issue(status="paused"), pausedByStop=True)}}
+            with mock.patch.object(cl, "stop_present", lambda: False):
+                cl.reconcile(d)
+            v = self.settle("HOLD: check test fail", d["issues"]["ABC-7"])
+        self.assertEqual(v["status"], "held")
+        self.assertIn("check test fail", v["reason"])
+        self.assertNotIn(("pr", "edit", "12", "--remove-label", "wave-held"), edits)
+
+    def test_no_stop_merges_as_before(self):
+        self.use("jira")
+        with mock.patch.object(cl, "stop_present", lambda: False):
+            self.assertEqual(self.settle("MERGE")["status"], "merged")
 
     def test_unbuildable_tracker_still_settles(self):
         self.use("jira")
