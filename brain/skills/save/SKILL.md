@@ -258,7 +258,7 @@ Resolve the vault root as `$BRAIN_ROOT` (else the current project dir / cwd). Al
 
 ## Docs-only mode
 
-Invoked as `/brain:save --docs-only` (INNOV-430). Use it for a run that only indexes covered repos' docs into the wiki, such as a scheduled ingest of a team's `CLAUDE.md` files and skills. A full save would log a session that did no work, and rewrite the shared `wiki/hot.md` for every vault user with "ingested docs". A full save (no argument) is unchanged.
+Invoked as `/brain:save --docs-only` (INNOV-430). Use it for a run that only indexes covered repos' docs into the wiki, such as a scheduled weekly ingest. It covers exactly step 5b's scope (`docs/`, `README`, top-level design docs); widening that scope to nested agent files is INNOV-433. A full save would log a session that did no work, and rewrite the shared `wiki/hot.md` for every vault user with "ingested docs". A full save (no argument) is unchanged.
 
 Run the steps above in order, with these differences:
 - **Run steps 0a, 0b and 1 as written.** 0a's working branch and pin are what step 6 commits on.
