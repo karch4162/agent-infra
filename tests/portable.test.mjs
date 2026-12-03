@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -82,11 +82,12 @@ test('a linked worktree outside the project uses the main checkout binding', t =
 
 // INNOV-462: a machine-wide BRAIN_ROOT is the default for unbound projects, not an
 // override of a project's own binding.
+const canon = p => realpathSync.native(resolve(p)); // a Windows 8.3 short path and its long form compare equal
 function vaultOf(f, cwd, env, ...args) {
   const r = spawnSync(process.execPath, [cli, 'status', ...args], { cwd, encoding: 'utf8',
     env: { ...process.env, BRAIN_HOME: f.home, BRAIN_ROOT: '', BRAIN_SESSION_ID: '', CLAUDE_PROJECT_DIR: '', ...env } });
   let data = {}; try { data = JSON.parse(r.stdout); } catch {}
-  return { path: data.path && resolve(data.path), exit: r.status, err: r.stderr, out: r.stdout };
+  return { path: data.path && canon(data.path), exit: r.status, err: r.stderr, out: r.stdout };
 }
 function boundProject(t) {
   const f = fixture(t);
@@ -95,7 +96,7 @@ function boundProject(t) {
   const a = f.run('init', '--vault', f.source);
   assert.equal(a.exit, 0, JSON.stringify(a));
   git(f.project, 'add', '.gitignore'); git(f.project, '-c', 'user.name=T', '-c', 'user.email=t@example.invalid', 'commit', '-m', 'seed');
-  return { f, other, bound: resolve(a.vault.path) };
+  return { f, other, bound: canon(a.vault.path) };
 }
 
 test('a project binding wins over a global BRAIN_ROOT naming another vault, and says so once (INNOV-462)', t => {
@@ -123,10 +124,10 @@ test('an unbound project still honours BRAIN_ROOT, and --vault overrides a bindi
   const loose = join(f.dir, 'loose'); mkdirSync(loose);
   const r = vaultOf(f, loose, { BRAIN_ROOT: other });
   assert.equal(r.exit, 0, r.err);
-  assert.equal(r.path, resolve(other));
+  assert.equal(r.path, canon(other));
   const v = vaultOf(f, f.project, { BRAIN_ROOT: bound }, '--vault', other);
   assert.equal(v.exit, 0, v.err);
-  assert.equal(v.path, resolve(other));
+  assert.equal(v.path, canon(other));
   assert.doesNotMatch(v.err, /VAULT:/);
 });
 
@@ -136,7 +137,7 @@ test('BRAIN_ROOT at a session worktree of the bound vault is kept, not overridde
   assert.equal(s.exit, 0, JSON.stringify(s));
   const r = vaultOf(f, f.project, { BRAIN_ROOT: s.path });
   assert.equal(r.exit, 0, r.err);
-  assert.equal(r.path, resolve(s.path));
+  assert.equal(r.path, canon(s.path));
   assert.notEqual(r.path, bound);
   assert.doesNotMatch(r.err, /VAULT:/);
 });
