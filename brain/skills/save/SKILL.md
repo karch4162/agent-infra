@@ -265,7 +265,7 @@ Run the steps above in order, with these differences:
 - **Skip step 2 (session log) and step 3 (`wiki/hot.md`).** Nothing under `logs/` is written, and `wiki/hot.md` is not read, pinned or rewritten. Do not use `write-hot.sh` or `check-hot-budget.sh` in this mode.
 - **Skip step 5** (code graph builds and mirror sync). This mode indexes docs, not code.
 - **Run step 5b** for every covered repo, as written.
-- **Run step 5c only if 5b wrote or changed a note.** When it did not, skip 5c and step 4, report `Docs-only: nothing to ingest`, and go to step 7 (nothing to commit or land).
+- **Run step 5c only if 5b wrote or changed a note.** When it did not, skip 5c and step 4, report `Docs-only: nothing to ingest`, and go to steps 6b and 7 (nothing to commit or land, but 6b still returns the checkout to the default branch).
 - **Step 4 appends one line:** `- <date> — docs-only ingest: <n> link note(s), <m> draft(s) from <repos>.`
 - **Step 6 commits with `-m "save: <date> docs-only — <slug>"`**, then steps 6a, 6b, 7 and the findings drain run as written. The commit carries `wiki/log.md` and the concept graph. The notes 5b wrote are not on `.saveinclude`, so they stay in the working tree and go to review through a PR (drafts via [[promote]]), like any `wiki/` change. Never add them to the allowlist or commit them by hand.
 
