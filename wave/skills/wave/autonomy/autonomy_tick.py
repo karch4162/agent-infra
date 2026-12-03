@@ -414,11 +414,13 @@ class Tick:
 
     # ---- 4. merge ----------------------------------------------------------------
     def merge(self) -> None:
-        stop = stop_file().exists()  # STOP pauses auto-merges too (INNOV-481): evaluated, never merged
         for path, st in self.statuses():
             if st.get("state") != "challenged":
                 continue
             ticket = path.parent.name
+            # STOP pauses auto-merges too (INNOV-481): evaluated, never merged. Read per PR, as
+            # late as possible: STOP can appear while earlier PRs are gated
+            stop = stop_file().exists()
             res = evaluate_and_maybe_merge(
                 repo=self.repo_slug(), pr=int(st["pr_number"]), rating=st.get("rating") or "",
                 primary_review="", primary_verdict="", challenge=st.get("challenge"),

@@ -673,6 +673,34 @@ class TickPausesMergesUnderStop(unittest.TestCase):
             self.assertIn("check Unit fail", st["hold_reason"])
             self.assertFalse([c for c in calls if "--remove-label" in c])
 
+    def test_stop_created_mid_tick_pauses_the_later_prs(self):
+        # STOP is read per PR: one that appears while an earlier PR is gated still pauses the rest
+        import autonomy_tick
+        with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as control:
+            wave = Path(td) / ".claude" / "wave"
+            (wave / "runs").mkdir(parents=True)
+            (wave / "config.env").write_text("WAVE_TRACKER=jira\n", encoding="utf-8")
+            for n in (1, 2):
+                (wave / "runs" / f"ent-{n}").mkdir()
+                (wave / "runs" / f"ent-{n}" / "status.json").write_text(json.dumps({
+                    "ticket_id": f"ENT-{n}", "state": "challenged", "pr": f"u/{n}", "pr_number": n}), encoding="utf-8")
+            dry = []
+
+            def evaluate(**kw):
+                dry.append(kw["dry_run"])
+                (Path(control) / "STOP").write_text("", encoding="utf-8")   # STOP lands during the first gate
+                return auto_merge.MergeResult("dry_run" if kw["dry_run"] else "merged", "MERGE", kw["pr"], {})
+            sh = lambda args, cwd, **kw: subprocess.CompletedProcess(args, 0, "", "")
+            with mock.patch.dict(os.environ, {"WAVE_CONTROL_DIR": control}), \
+                 mock.patch.object(autonomy_tick, "_sh", sh), \
+                 mock.patch.object(autonomy_tick, "evaluate_and_maybe_merge", evaluate):
+                tick = autonomy_tick.Tick(repo=Path(td), execute=True, log=lambda m: None)
+                tick._slug = "o/r"
+                tick.track = lambda *a, **k: None
+                tick.merge()
+            self.assertEqual(dry, [False, True])
+            self.assertEqual(tick.report["paused"], ["ent-2 u/2"])
+
     def test_no_stop_merges_as_before(self):
         with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as control:
             _, calls, dry, st = self._tick(td, control)
