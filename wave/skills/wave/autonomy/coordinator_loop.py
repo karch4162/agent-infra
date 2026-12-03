@@ -172,8 +172,9 @@ def pr_number(v, workspace=None):
             if (w.get('linkedPR') or {}).get('number'): return w['linkedPR']['number']
             branch = (w.get('branch') or '').replace('refs/heads/', '', 1)
             if not (workspace and branch): continue
-            try: rows = json.loads(gh('pr', 'list', '--head', branch, '--state', 'all', '--json', 'number') or '[]')
+            try: rows = json.loads(gh('pr', 'list', '--head', branch, '--state', 'all', '--json', 'number,state') or '[]')
             except ValueError: rows = []
+            rows = [r for r in rows if r.get('state') == 'OPEN'] or rows   # an older merged PR on a reused branch is not it
             if rows: return rows[0]['number']
 _TRACKER = []   # memo: [adapter or None]
 def tracker():
@@ -275,7 +276,8 @@ def recover_settled(d):
         try:
             show = oj('orchestration', 'worker-show', '--dispatch', v['dispatch'])
             if show.get('stage') != 'settled': continue
-            pr = pr_number(v, show.get('workspace'))
+            ws = show.get('workspace')   # identity only: a name match may be another repo's worktree
+            pr = pr_number(v, ws) if ws else v['pr']
         except Exception as e:  # noqa: BLE001 - unreadable now; the next poll asks again
             log(k, 'worker-show unreadable:', str(e)[:200]); continue
         if show.get('state') == 'succeeded' and pr:
@@ -283,7 +285,7 @@ def recover_settled(d):
             log(k, f'{NO_DELIVERY}; gating PR #{pr}'); continue
         v['pr'] = pr or v['pr']
         v['status'], v['reason'] = 'held', f"{NO_DELIVERY}; " + ('no PR' if not pr else f"dispatch {show.get('state')}")
-        log(k, '->', v['status'], v['reason']); hold_pr(k, v); track_hold(k, v)
+        log(k, '->', v['status'], v['reason']); hold_pr(k, v, ws or ''); track_hold(k, v)   # '' = no name lookup
 def recheck_parked(d):
     # escalations are events: a parked worker that goes quiet is only caught by this poll
     for k, v in d['issues'].items():
@@ -292,12 +294,12 @@ def recheck_parked(d):
         if why:
             v['status'], v['reason'] = 'held', f'escalation needs human ({why})'
             log(k, '->', v['status'], v['reason']); hold_pr(k, v); track_hold(k, v)
-def hold_pr(k, v):
+def hold_pr(k, v, workspace=None):
     # a hold from consume/recheck gets what settle's holds get: the wave-held label and a kept
     # worktree. A worker held at the cap is often still working, and its late worker_done is
     # ignored, so the label is what tells a human the PR needs them. Best effort, never raises.
     try:
-        pr = pr_number(v)
+        pr = v['pr'] if workspace == '' else pr_number(v, workspace)
         if pr: v['pr'] = pr; gh('pr', 'edit', str(pr), '--add-label', 'wave-held')
         oj('orchestration', 'worker-retain', '--dispatch', v['dispatch'])
     except Exception as e: log(k, 'labelling the hold failed:', str(e)[:200])  # noqa: BLE001
@@ -602,7 +604,7 @@ def walk():
 
 def main():
     take_lock()
-    d = load(); reconcile(d); recover_settled(d); save(d)
+    d = load(); reconcile(d); save(d)   # the first consume() recovers settled dispatches, after any queued worker_done
     while any(v['status'] in ('running', 'done') for v in d['issues'].values()):
         if any(v['status'] == 'running' for v in d['issues'].values()):
             consume(d); save(d)   # the acked turn-end clock must survive a crash in settle

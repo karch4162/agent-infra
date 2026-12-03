@@ -501,7 +501,7 @@ class SettledRecovery(unittest.TestCase):
         self.assertEqual((v["status"], v["pr"]), ("merged", 329))
         self.assertEqual(self.gated, [329])
         # its own worktree's branch (by identity, not the same-named row of another repo), any PR state
-        self.assertIn(("pr", "list", "--head", "wave/abc-7", "--state", "all", "--json", "number"), self.gh_calls)
+        self.assertIn(("pr", "list", "--head", "wave/abc-7", "--state", "all", "--json", "number,state"), self.gh_calls)
 
     def test_settled_without_a_pr_is_held_with_the_reason(self):
         self.prs = {}
@@ -529,6 +529,20 @@ class SettledRecovery(unittest.TestCase):
         # names collide across repos; only worker-show's workspace identity reaches gh
         self.assertIsNone(cl.pr_number(issue(status="running", pr=None)))
         self.assertFalse([c for c in self.gh_calls if c[:2] == ("pr", "list")])
+
+    def test_the_open_pr_on_a_reused_branch_wins_over_an_older_merged_one(self):
+        self.prs = {"wave/abc-7": [{"number": 300, "state": "MERGED"}, {"number": 329, "state": "OPEN"}]}
+        cl.consume(self.d)
+        self.assertEqual(self.d["issues"]["ABC-7"]["pr"], 329)
+
+    def test_settled_without_a_workspace_never_matches_by_name(self):
+        # the same-named row below has a linkedPR; without worker-show's identity it may be another repo's
+        self.show.pop("workspace")
+        self.rows = [{"id": "r2::/x/abc-7", "displayName": "abc-7", "linkedPR": {"number": 7}}]
+        cl.consume(self.d)
+        v = self.d["issues"]["ABC-7"]
+        self.assertEqual((v["status"], v["pr"], v["reason"]), ("held", None, "worker settled without worker_done delivery; no PR"))
+        self.assertFalse([c for c in self.gh_calls if c[:2] == ("pr", "edit")])
 
     def test_a_worker_done_in_the_batch_wins_over_the_settled_lookup(self):
         v = self.send("worker_done", "DONE - ABC-7 - PR #303", outcome="succeeded")
