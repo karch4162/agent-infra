@@ -365,6 +365,16 @@ st="$(boot BRAIN_ROOT="$VAULT" bash "$WAVE/bootstrap.sh" --label sports)"
 assert_eq "boot-unregistered/exit-2" "2" "$st"
 assert_contains "boot-unregistered/why" "$(cat "$BOX/boot.txt")" "not-registered is not in"
 if [[ ! -e "$(CFG)" ]]; then pass "boot-unregistered/no-write"; else fail "boot-unregistered/no-write" "config.env was written"; fi
+printf '{"version":1, truncated' >"$BOX/.brain/config.json"
+st="$(boot BRAIN_ROOT="$VAULT" bash "$WAVE/bootstrap.sh" --label sports)"
+assert_eq "boot-malformed/exit-2" "2" "$st"
+assert_contains "boot-malformed/why" "$(cat "$BOX/boot.txt")" "unreadable or not a JSON object"
+if [[ ! -e "$(CFG)" ]]; then pass "boot-malformed/no-write"; else fail "boot-malformed/no-write" "config.env was written"; fi
+# GIT_DIR naming the bound vault must not make another BRAIN_ROOT look like the same vault
+printf '{"version":1,"vault":"abc123"}\n' >"$BOX/.brain/config.json"
+st="$(boot GIT_DIR="$BOUND/.git" BRAIN_ROOT="$VAULT" bash "$WAVE/bootstrap.sh" --label sports)"
+assert_contains "boot-gitdir/warns" "$(cat "$BOX/boot.txt")" "VAULT: binding"
+rm -f "$(CFG)"
 
 echo "--- 22. bootstrap: an existing config.env is byte-identical ---"
 new_sandbox ""

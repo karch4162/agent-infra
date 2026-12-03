@@ -56,8 +56,11 @@ def load(p):
         with open(p, encoding="utf-8-sig") as f: return json.load(f)
     except (OSError, ValueError): return None
 vault, why = None, "no BRAIN_ROOT and no .brain/config.json binding"
-b = load(os.path.join(root, ".brain", "config.json")) or (main and load(os.path.join(main, ".brain", "config.json")))
-if b:
+bf = next((p for p in [os.path.join(d, ".brain", "config.json") for d in (root, main) if d] if os.path.exists(p)), None)
+b = bf and load(bf)
+if bf and not isinstance(b, dict):
+    why = "%s is unreadable or not a JSON object" % bf  # never fall back to BRAIN_ROOT
+elif bf:
     vault = b.get("path")
     if not vault:
         reg = load(os.path.join(brain_home, "registry.json")) or {}
@@ -66,7 +69,8 @@ if b:
     # Same vault = same origin remote, else same git dir (a session worktree of it).
     def ident(p):
         def g(*a):
-            try: return subprocess.run(["git", "-C", p] + list(a), capture_output=True, text=True).stdout.strip()
+            env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR")}
+            try: return subprocess.run(["git", "-C", p] + list(a), capture_output=True, text=True, env=env).stdout.strip()
             except OSError: return ""
         d = g("rev-parse", "--path-format=absolute", "--git-common-dir")
         return g("config", "--get", "remote.origin.url") or (d and os.path.normcase(os.path.realpath(d))) or os.path.normcase(os.path.realpath(p))
