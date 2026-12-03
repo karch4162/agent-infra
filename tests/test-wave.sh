@@ -337,6 +337,19 @@ rm -f "$(CFG)"
 boot BRAIN_ROOT="$BOUND" bash "$WAVE/bootstrap.sh" --label sports >/dev/null
 assert_not_contains "boot-precedence/same-no-warn" "$(cat "$BOX/boot.txt")" "VAULT:"
 
+echo "--- 21b2. bootstrap: BRAIN_ROOT at a session worktree of the bound vault is kept (INNOV-462) ---"
+git -C "$BOUND" init -q -b main && git -C "$BOUND" add brain.json \
+  && git -C "$BOUND" -c user.name=t -c user.email=t@t.t commit -q -m seed
+SESS="$TMPROOT/sess-$RANDOM"
+git -C "$BOUND" worktree add -q -b sess462 "$SESS"
+printf '{"tracker": {"type": "linear", "team": "SESS"}}\n' >"$SESS/brain.json"  # tells the two apart
+rm -f "$(CFG)"
+st="$(boot BRAIN_ROOT="$SESS" bash "$WAVE/bootstrap.sh" --label sports)"
+assert_eq "boot-session/exit-0" "0" "$st"
+assert_contains "boot-session/session-team" "$(cat "$(CFG)" 2>/dev/null)" "WAVE_LINEAR_TEAM='SESS'"
+assert_not_contains "boot-session/no-warn" "$(cat "$BOX/boot.txt")" "VAULT:"
+rm -f "$(CFG)"
+
 echo "--- 21c. bootstrap: a linked worktree reads the main checkout's binding (INNOV-462) ---"
 WT="$TMPROOT/wt-$RANDOM"
 git -C "$BOX" worktree add -q -b wt462 "$WT"

@@ -49,7 +49,7 @@ winpath() { cygpath -m "$1" 2>/dev/null || echo "$1"; }  # Windows python cannot
 COMMON="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"
 MAIN="${COMMON%/*}"
 FROM_VAULT="$(python -c '
-import json, os, sys
+import json, os, subprocess, sys
 root, main, brain_root, brain_home = sys.argv[1:5]
 def load(p):
     try:
@@ -63,9 +63,16 @@ if b:
         reg = load(os.path.join(brain_home, "registry.json")) or {}
         vault = next((v.get("path") for v in reg.get("vaults", []) if v.get("id") == b.get("vault")), None)
         why = "vault %s is not in %s" % (b.get("vault"), os.path.join(brain_home, "registry.json"))
-    same = lambda a, c: os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(c))
-    if vault and brain_root and not same(vault, brain_root):
-        sys.stderr.write("VAULT: binding %s overrides BRAIN_ROOT=%s\n" % (os.path.basename(os.path.normpath(vault)), brain_root))
+    # Same vault = same origin remote, else same git dir (a session worktree of it).
+    def ident(p):
+        def g(*a):
+            try: return subprocess.run(["git", "-C", p] + list(a), capture_output=True, text=True).stdout.strip()
+            except OSError: return ""
+        d = g("rev-parse", "--path-format=absolute", "--git-common-dir")
+        return g("config", "--get", "remote.origin.url") or (d and os.path.normcase(os.path.realpath(d))) or os.path.normcase(os.path.realpath(p))
+    if vault and brain_root:
+        if ident(vault) == ident(brain_root): vault = brain_root
+        else: sys.stderr.write("VAULT: binding %s overrides BRAIN_ROOT=%s\n" % (os.path.basename(os.path.normpath(vault)), brain_root))
 elif brain_root:
     vault = brain_root
 t = (load(os.path.join(vault, "brain.json")) or {}).get("tracker") if vault else None
