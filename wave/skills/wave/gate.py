@@ -92,4 +92,8 @@ def decide(d):
 
 
 if __name__ == "__main__":
+    # UTF-8 whatever the console says: cp1252 cannot print a box-drawing char echoed from the
+    # body, and the loop sends UTF-8 (INNOV-480)
+    sys.stdin.reconfigure(encoding="utf-8")
+    sys.stdout.reconfigure(encoding="utf-8")
     print(decide(json.load(sys.stdin)))

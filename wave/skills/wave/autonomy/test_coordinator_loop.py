@@ -450,6 +450,134 @@ class TurnEndEscalation(unittest.TestCase):
                 self.assertIn("needs human", v["reason"])
 
 
+class SettledRecovery(unittest.TestCase):
+    """INNOV-480: a wedged or dead loop consumed worker_done, so the dispatch settled and its
+    message will never come again. --resume and every poll gate it from worker-show instead."""
+
+    send = TurnEndEscalation.send   # its fixtures, not its tests
+
+    def setUp(self):
+        TurnEndEscalation.setUp(self)
+        self.show = {"state": "succeeded", "stage": "settled", "liveness": "exited",
+                     "workspace": "r1::/w/abc-7"}
+        self.rows = [{"id": "r2::/x/abc-7", "displayName": "abc-7", "branch": "refs/heads/other"},
+                     {"id": "r1::/w/abc-7", "displayName": "abc-7", "branch": "refs/heads/wave/abc-7"}]
+        self.prs = {"wave/abc-7": [{"number": 329}]}
+        self.gh_calls, self.gated = [], []
+        for target in (mock.patch.object(cl, "gh", self.fake_gh),
+                       mock.patch.object(cl, "gate", lambda pr: self.gated.append(pr) or "MERGE"),
+                       mock.patch.object(cl.subprocess, "run", lambda *a, **k: types.SimpleNamespace(returncode=0))):
+            target.start(); self.addCleanup(target.stop)
+
+    def fake_oj(self, *args):
+        if args[:2] == ("orchestration", "worker-show"):
+            self.shown.append(args); return dict(self.show)
+        if args[:2] == ("worktree", "list"):
+            return {"worktrees": self.rows}
+        return TurnEndEscalation.fake_oj(self, *args)
+
+    def fake_gh(self, *args):
+        self.gh_calls.append(args)
+        if args[:2] == ("pr", "list"):
+            return json.dumps(self.prs.get(args[args.index("--head") + 1], []))
+        if args[:2] == ("pr", "view") and "state" in args:
+            return json.dumps({"state": "OPEN"})
+        return ""
+
+    def resume(self):
+        tmp = Path(tempfile.mkdtemp())
+        polls, consume = [], cl.consume
+
+        def bounded(d):   # the bug is a loop that waits forever: fail instead of hanging the suite
+            polls.append(1)
+            if len(polls) > 3: raise AssertionError("still waiting for a worker_done that never comes")
+            consume(d)
+        with mock.patch.object(cl, "STATE", str(tmp / "s.json")), mock.patch.object(cl, "LOCK", str(tmp / "s.json.lock")), \
+                mock.patch.object(cl, "consume", bounded), mock.patch.object(cl.time, "sleep", lambda s: None):
+            cl.save(self.d); cl.main(); return cl.load()["issues"]["ABC-7"]
+
+    def test_resume_gates_a_settled_dispatch_without_any_worker_done(self):
+        v = self.resume()
+        self.assertEqual((v["status"], v["pr"]), ("merged", 329))
+        self.assertEqual(self.gated, [329])
+        # its own worktree's branch (by identity, not the same-named row of another repo), any PR state
+        self.assertIn(("pr", "list", "--head", "wave/abc-7", "--state", "all", "--json", "number"), self.gh_calls)
+
+    def test_settled_without_a_pr_is_held_with_the_reason(self):
+        self.prs = {}
+        v = self.resume()
+        self.assertEqual((v["status"], v["reason"]), ("held", "worker settled without worker_done delivery; no PR"))
+        self.assertEqual(self.gated, [])
+
+    def test_settled_failed_dispatch_is_held_not_gated(self):
+        self.show["state"] = "failed"
+        v = self.resume()
+        self.assertEqual(v["status"], "held")
+        self.assertIn("worker settled without worker_done delivery", v["reason"])
+        self.assertEqual(self.gated, [])
+
+    def test_every_poll_recovers_a_settled_dispatch_even_one_parked_on_a_turn_end(self):
+        self.show = {"state": "running", "liveness": "live"}
+        self.send("escalation", TURN_END)
+        self.assertEqual(self.d["issues"]["ABC-7"]["status"], "running")
+        self.show = {"state": "succeeded", "stage": "settled", "liveness": "exited", "workspace": "r1::/w/abc-7"}
+        cl.consume(self.d)   # no message; exited would hold a parked worker, settled gates it instead
+        v = self.d["issues"]["ABC-7"]
+        self.assertEqual((v["status"], v["pr"]), ("done", 329))
+
+    def test_a_worker_done_in_the_batch_wins_over_the_settled_lookup(self):
+        v = self.send("worker_done", "DONE - ABC-7 - PR #303", outcome="succeeded")
+        self.assertEqual((v["status"], v["pr"]), ("done", 303))
+        self.assertFalse([c for c in self.gh_calls if c[:2] == ("pr", "list")])
+
+    def test_unreadable_worker_show_or_gh_never_crashes_the_poll(self):
+        boom = lambda *a: (_ for _ in ()).throw(ValueError("bad json"))             if a[:2] == ("orchestration", "worker-show") else self.fake_oj(*a)  # noqa: E731
+        with mock.patch.object(cl, "oj", boom):
+            cl.consume(self.d)
+        self.assertEqual(self.d["issues"]["ABC-7"]["status"], "running")
+        with mock.patch.object(cl, "gh", lambda *a: ""):
+            cl.consume(self.d)
+        self.assertEqual(self.d["issues"]["ABC-7"]["status"], "held")   # settled, PR unreadable: no PR
+
+
+class LogFile(CoordinatorTracker):
+    """INNOV-480: the loop logs to a file next to the state, never to the pipe of the job that
+    launched it. At the 2h job cap that pipe's reader died and the loop wedged on a write."""
+
+    def test_a_loop_whose_stdout_is_closed_keeps_consuming_and_gating(self):
+        self.use("unset")
+        tmp = Path(tempfile.mkdtemp())
+        dead = io.StringIO(); dead.close()
+        msg = {"type": "worker_done", "body": "DONE - ABC-7 - PR #12",
+               "payload": {"dispatchId": "d1", "taskId": "t1", "outcome": "succeeded"}}
+        oj = lambda *a: {"messages": [msg]} if a[:2] == ("orchestration", "check") and "--wait" in a else {}  # noqa: E731
+        d = {"issues": {"ABC-7": issue(status="running", pr=None)}}
+        log = mock.patch.object(cl, "log", LogFile.real_log)
+        with mock.patch.object(cl, "STATE", str(tmp / ".wave-run.run_x.json")), mock.patch.object(cl, "oj", oj), \
+                log, mock.patch.object(cl.sys, "stdout", dead), mock.patch.object(cl, "gate", lambda pr: "MERGE"):
+            cl.consume(d); cl.settle(d)
+        self.assertEqual(d["issues"]["ABC-7"]["status"], "merged")
+        text = (tmp / ".wave-run.run_x.log").read_text(encoding="utf-8")
+        self.assertIn("ABC-7 PR #12 MERGE", text)
+
+
+LogFile.real_log = cl.log   # captured before any test patches it
+
+
+class GateEncoding(unittest.TestCase):
+    """INNOV-480: a PR body with non-ASCII text crashed gating under Windows' cp1252 default."""
+
+    def test_non_ascii_body_is_gated_and_echoed_intact_under_a_cp1252_locale(self):
+        body = "summary — box ──\n## Wave\nTIER: normal\nMIGRATION: no\nREVIEWER: grok ─ fallback — x\n"
+        view = json.dumps({"body": body, "mergeable": "MERGEABLE"}, ensure_ascii=False)
+        checks = json.dumps([{"name": "ci", "bucket": "pass"}])
+        fake = lambda *a: view if a[:2] == ("pr", "view") else checks  # noqa: E731
+        # what a Windows console gives a child python; PYTHONIOENCODING outranks PYTHONUTF8 for stdio
+        with mock.patch.object(cl, "gh", fake), mock.patch.object(cl, "WAVE", str(Path(__file__).resolve().parent.parent)),                 mock.patch.dict(os.environ, {"PYTHONIOENCODING": "cp1252"}):
+            verdict = cl.gate(12)
+        self.assertEqual(verdict, "HOLD: REVIEWER is 'grok ─ fallback — x', not codex-terra")
+
+
 class ConflictRedispatch(CoordinatorTracker):
     """INNOV-465: worker-show returns "terminal" as a plain string; the CONFLICT rebase must use it."""
 
@@ -643,10 +771,12 @@ class Sweep(unittest.TestCase):
 
     def test_finish_refuses_while_another_loop_holds_the_lock(self):
         self.hold_lock_elsewhere()
-        with self.assertRaises(SystemExit) as e:
+        err = io.StringIO()
+        with self.assertRaises(SystemExit) as e, mock.patch.object(cl.sys, "stderr", err):
             self.finish({"ABC-1": self.entry(1, "merged", 11)})
         self.assertEqual(self.rm, [])
-        self.assertIn(f"pid {os.getpid()}", str(e.exception))   # names the live holder
+        self.assertEqual(e.exception.code, cl.REFUSED)   # not 1: coordinator.sh must not call it a crash
+        self.assertIn(f"pid {os.getpid()}", err.getvalue())   # names the live holder
 
     def test_a_dead_loops_lock_file_is_no_lock_and_drop_hands_it_on(self):
         Path(cl.LOCK).write_text("4242")    # crashed loop: its file stays, its OS lock went with it

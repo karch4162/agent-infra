@@ -250,11 +250,18 @@ bash "$WAVE/coordinator.sh" --resume run_<id>                     # after a cras
 ```
 It runs for the whole wave (hours). `/wave` starts it with the Bash tool's
 `run_in_background` and the longest timeout (7200000 ms), so the session stays free.
-Read the `RUN run_<id>` line from its output first and tell the user. If the job ends
-before the wave does (the timeout, a crash, `exit 2` when something is still live), run
-`/wave resume run_<id>`. When resume refuses because another loop on that Run is alive,
-supervision is still going (the orphaned loop keeps gating); resume again once it
-exits, so the walk, sweep and report run. From a plain terminal, give it its own. Each worker is spawned with
+Read the `RUN run_<id>` line from its output first and tell the user. A wave may
+outlive the launching job: the loop logs to `.wave-run.<run>.log` in the main checkout
+(named on the `RUN` line), never to the job's pipe, so when the job hits its timeout the
+loop keeps gating and its progress stays in that file (INNOV-480). If the job ends before
+the wave does (the timeout, a crash, `exit 2` when something is still live), run
+`/wave resume run_<id>`. When resume refuses because another loop on that Run is alive
+(it prints "supervision continues in that pid", never "crashed"), supervision is still
+going; resume again once it exits, so the walk, sweep and report run. On `--resume` and on
+every poll the loop also reads `orchestration worker-show` for each running issue: a
+dispatch that settled while its `worker_done` went to a lost loop is gated as if the
+message had just arrived (its PR found by its worktree's branch), or held with "worker
+settled without worker_done delivery; no PR". From a plain terminal, give it its own. Each worker is spawned with
 `WAVE_RUN` set, which makes `spawn.sh` launch it as a Dispatch in one Orca Run and tell
 it to send `worker_done`. The coordinator blocks on those, and on each one runs
 `gate.py` over the PR body's `## Wave` block (SPO-639) plus `gh pr checks`:

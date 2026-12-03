@@ -13,9 +13,11 @@ WALK_SH = os.environ.get('WALK_SH', '')   # the repo's .claude/wave/walk.sh; abs
 REPO = os.environ.get('REPO_ID', '')   # Orca repo id, scopes the sweep
 CONFIG = os.environ.get('WAVE_CONFIG', '')   # the repo's config.env, as lib.sh resolved it
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# gh and orca print UTF-8; Windows' locale default (cp1252) failed on a PR body's em dash (INNOV-480)
+TEXT = dict(text=True, encoding='utf-8', errors='replace')
 
 def sh(*args, check=False, cwd=None):
-    r = subprocess.run(args, capture_output=True, text=True, cwd=cwd)
+    r = subprocess.run(args, capture_output=True, cwd=cwd, **TEXT)
     if check and r.returncode: raise RuntimeError(f"{args[:3]} -> {r.stderr.strip()[:300]}")
     return r.stdout
 def oj(*args):  # orca --json -> result
@@ -26,6 +28,7 @@ def gh(*args): return sh('gh', *args, cwd=MAIN)
 def load(): return json.load(open(STATE))
 LOCK = STATE + '.lock'
 _lock = None
+REFUSED = 3   # take_lock's exit code when a live loop owns the run
 def _lock_byte(fh, op):   # msvcrt locks from the current offset: a byte far past the pid text
     import msvcrt; fh.seek(1 << 20); msvcrt.locking(fh.fileno(), op, 1)
 def take_lock():
@@ -40,7 +43,9 @@ def take_lock():
         else: import fcntl; fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         fh.seek(0); other = fh.read(32).decode(errors='replace').strip() or '?'; fh.close()
-        sys.exit(f"another coordinator loop (pid {other}) is alive on {RUN}; kill it first: {LOCK}")
+        # exit 3, not 1: coordinator.sh says supervision continues there, not "crashed"
+        print(f"another coordinator loop (pid {other}) is alive on {RUN} and still supervising it; "
+              f"resume again after it exits. Lock: {LOCK}", file=sys.stderr); sys.exit(REFUSED)
     fh.seek(0); fh.truncate(); fh.write(str(os.getpid()).encode()); fh.flush()   # for that message
     _lock = fh
 def drop_lock():   # the file stays: unlocking, not deleting, hands it on
@@ -69,7 +74,7 @@ def reconcile(d):
 def repo_worktrees():
     # name: selectors match every repo Orca manages (status.sh's cross-repo incident), so the
     # sweep reads this repo's own rows (any host) and removes by identity. Raises unless ps answered.
-    r = subprocess.run(['orca', 'worktree', 'ps', '--limit', '10000', '--json'], capture_output=True, text=True)
+    r = subprocess.run(['orca', 'worktree', 'ps', '--limit', '10000', '--json'], capture_output=True, **TEXT)
     out = r.stdout or ''
     res = json.loads(out[out.index('{'):]) if '{' in out else {}
     if r.returncode or res.get('ok') is False or 'result' not in res:
@@ -113,7 +118,7 @@ def sweep(d):
         elif not key: why = 'worktree has no Orca identity'
         else:
             r = subprocess.run(['orca', 'worktree', 'rm', '--worktree', f"identity:{key}",
-                                '--force', '--delete-branch', '--json'], capture_output=True, text=True)
+                                '--force', '--delete-branch', '--json'], capture_output=True, **TEXT)
             if r.returncode == 0:
                 v['swept'] = True; v.pop('sweepError', None); log(k, f"worktree {v['slug']} removed"); continue
             out = r.stdout or ''
@@ -145,16 +150,30 @@ def finish(walk=''):
         drop_lock()
 SELF_MERGED = 'PR merged outside the coordinator; never gated'
 def save(d): json.dump(d, open(STATE, 'w'), indent=1)
-def log(*a): print(time.strftime('%H:%M:%S'), *a, flush=True)
+def log_path(): return re.sub(r'\.json$', '', STATE) + '.log' if STATE else ''
+def log(*a):
+    # To a file next to the state, never stdout (INNOV-480): /wave runs this under a background
+    # job capped at 2h, and when that job died the loop wedged writing to its dead pipe while
+    # still holding the run lock. coordinator.sh tails the file.
+    line = ' '.join([time.strftime('%H:%M:%S'), *map(str, a)])
+    if not log_path(): print(line, flush=True); return
+    with open(log_path(), 'a', encoding='utf-8') as f: f.write(line + '\n')
 
 def by_dispatch(d, dispatch, task):
     for k, v in d['issues'].items():
         if v['dispatch'] == dispatch or v['task'] == task: return k
-def pr_number(v):
+def pr_number(v, workspace=None):
+    """The issue's PR: the state's, else Orca's linkedPR (which lags), else gh by the worktree's
+    branch. A workspace id (worker-show's) picks the worktree by identity, not by name."""
     if v['pr']: return v['pr']
     for w in oj('worktree', 'list').get('worktrees', []):
-        if w.get('displayName') == v['slug'] and (w.get('linkedPR') or {}).get('number'):
-            return w['linkedPR']['number']
+        if (w.get('id') == workspace) if workspace else (w.get('displayName') == v['slug']):
+            if (w.get('linkedPR') or {}).get('number'): return w['linkedPR']['number']
+            branch = (w.get('branch') or '').replace('refs/heads/', '', 1)
+            if not branch: continue
+            try: rows = json.loads(gh('pr', 'list', '--head', branch, '--state', 'all', '--json', 'number') or '[]')
+            except ValueError: rows = []
+            if rows: return rows[0]['number']
 _TRACKER = []   # memo: [adapter or None]
 def tracker():
     # The tick's adapter (jira_tracker.tracker_for), picked by WAVE_TRACKER: Jira via acli,
@@ -217,7 +236,7 @@ def gate(pr):
     out = gh('pr', 'checks', str(pr), '--json', 'name,bucket')
     checks = json.loads(out) if out.lstrip().startswith('[') else []
     inp = json.dumps({'body': view.get('body', ''), 'checks': checks, 'mergeable': view.get('mergeable')})
-    return subprocess.run([sys.executable, os.path.join(WAVE, 'gate.py')], input=inp, capture_output=True, text=True).stdout.strip()
+    return subprocess.run([sys.executable, os.path.join(WAVE, 'gate.py')], input=inp, capture_output=True, **TEXT).stdout.strip()
 
 # Orca escalates whenever a worker's turn ends without worker_done, which includes a Claude
 # worker handing off to a background review or an advisor call (INNOV-464: all three workers of
@@ -235,14 +254,35 @@ def parked_why_not(v):
     Only a definite non-live state holds at once: 'unverifiable' (no status heartbeat for a while,
     e.g. a long review.sh) or an unreadable worker-show is waited on, bounded by the same cap."""
     v.setdefault('turnEndAt', time.time())
-    try: liveness = (str(oj('orchestration', 'worker-show', '--dispatch', v['dispatch']).get('liveness') or '').split() or [None])[0]
-    except Exception: liveness = None   # noqa: BLE001 - unknown, not dead; the cap still bounds the wait
+    try: show = oj('orchestration', 'worker-show', '--dispatch', v['dispatch'])
+    except Exception: show = {}   # noqa: BLE001 - unknown, not dead; the cap still bounds the wait
+    if show.get('stage') == 'settled': return ''   # exited because it finished: recover_settled gates it
+    liveness = (str(show.get('liveness') or '').split() or [None])[0]
     # the concise view renders "unverifiable (<detail>)"; the state is the first word
     if liveness and liveness not in ('live', 'unverifiable'): return f'worker not live ({liveness})'
     cap = turn_end_grace_s()
     if time.time() - v['turnEndAt'] > cap:
         return f"{liveness or 'unreadable'} {cap / 60:g} min after its turn ended, no worker_done"
     return ''
+NO_DELIVERY = 'worker settled without worker_done delivery'
+def recover_settled(d):
+    """A dispatch that settled while its worker_done went to another loop (orphaned, wedged, then
+    killed: run_b6e19acb7e6d) never sends it again, so --resume and every poll read worker-show
+    and gate it as if worker_done had just arrived (INNOV-480). Never raises."""
+    for k, v in d['issues'].items():
+        if v['status'] != 'running': continue
+        try:
+            show = oj('orchestration', 'worker-show', '--dispatch', v['dispatch'])
+            if show.get('stage') != 'settled': continue
+            pr = pr_number(v, show.get('workspace'))
+        except Exception as e:  # noqa: BLE001 - unreadable now; the next poll asks again
+            log(k, 'worker-show unreadable:', str(e)[:200]); continue
+        if show.get('state') == 'succeeded' and pr:
+            v.update(status='done', pr=pr, doneAt=time.time())
+            log(k, f'{NO_DELIVERY}; gating PR #{pr}'); continue
+        v['pr'] = pr or v['pr']
+        v['status'], v['reason'] = 'held', f"{NO_DELIVERY}; " + ('no PR' if not pr else f"dispatch {show.get('state')}")
+        log(k, '->', v['status'], v['reason']); hold_pr(k, v); track_hold(k, v)
 def recheck_parked(d):
     # escalations are events: a parked worker that goes quiet is only caught by this poll
     for k, v in d['issues'].items():
@@ -299,6 +339,7 @@ def consume(d):
         if v['status'] == 'held': hold_pr(k, v); track_hold(k, v)
     if r.get('deliveryId'):
         oj('orchestration', 'check', '--run', RUN, '--ack', r['deliveryId'], '--timeout-ms', '1')
+    recover_settled(d)   # after the batch: a worker_done in it carries the PR and the reason
     recheck_parked(d)
 
 def settle(d):
@@ -405,7 +446,7 @@ def route_of(line): return line[len(WALK_PREFIX):].strip() if line.startswith(WA
 def pr_head(pr):
     try: return json.loads(gh('pr', 'view', str(pr), '--json', 'headRefOid') or '{}').get('headRefOid') or ''
     except ValueError: return ''
-def git(*a, cwd=None): return subprocess.run(['git', *a], capture_output=True, text=True, cwd=cwd or MAIN)
+def git(*a, cwd=None): return subprocess.run(['git', *a], capture_output=True, cwd=cwd or MAIN, **TEXT)
 
 def build_integration(prs):
     """Merge each PR's head onto origin/<base>, in order, on the local branch wave/integrate-<run>.
@@ -433,7 +474,7 @@ def build_integration(prs):
 def run_walker(name, checklist, place, where):
     """One walker, waited on for its own worker_done. Returns (outcome, summary); a walker that
     did not start or never reported is ('blocked', why)."""
-    p = subprocess.run(['bash', WALK_SH, name], input=checklist, capture_output=True, text=True, cwd=MAIN,
+    p = subprocess.run(['bash', WALK_SH, name], input=checklist, capture_output=True, cwd=MAIN, **TEXT,
                        env=dict(os.environ, DRY_RUN='1'))
     if p.returncode or not p.stdout.strip():
         return 'blocked', f'BLOCKED - walk.sh printed no prompt (exit {p.returncode})'
@@ -560,7 +601,7 @@ def walk():
 
 def main():
     take_lock()
-    d = load(); reconcile(d); save(d)
+    d = load(); reconcile(d); recover_settled(d); save(d)
     while any(v['status'] in ('running', 'done') for v in d['issues'].values()):
         if any(v['status'] == 'running' for v in d['issues'].values()):
             consume(d); save(d)   # the acked turn-end clock must survive a crash in settle
