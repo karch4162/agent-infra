@@ -53,15 +53,35 @@ function projectBinding(project) {
   const legacy = readJson(join(project, '.claude/settings.local.json'))?.env;
   return legacy?.BRAIN_ROOT ? { path: legacy.BRAIN_ROOT, reposDir: legacy.REPOS_DIR, legacy: true } : null;
 }
+function sameVault(a, b) {
+  try { return (a.identity || identityForPath(resolve(a.path))) === (b.identity || identityForPath(resolve(b.path))); }
+  catch { return false; }
+}
+// INNOV-462: --vault > project binding > BRAIN_ROOT > nothing. A machine-wide BRAIN_ROOT
+// is the default for unbound projects, not an override of a project's own binding. It
+// is kept when it is a checkout of the bound vault (a session worktree, say), because
+// it is also how a caller hands a script that more specific checkout.
 export function resolveVault(options = {}) {
   const project = resolve(options.project || process.cwd());
   const binding = projectBinding(project);
-  const requested = options.vault || process.env.BRAIN_ROOT;
-  let record;
   const registry = readJson(join(home(), 'registry.json'), { version: 1, vaults: [] });
-  if (requested && existsSync(requested)) record = { path: requested };
-  else if (requested) record = registry.vaults.find(v => v.id === requested || v.name === requested || v.remote === requested);
-  else record = registry.vaults.find(v => v.id === binding?.vault) || (binding?.path ? binding : null);
+  const lookup = requested => existsSync(requested) ? { path: requested }
+    : registry.vaults.find(v => v.id === requested || v.name === requested || v.remote === requested);
+  const env = process.env.BRAIN_ROOT;
+  let record;
+  if (options.vault) record = lookup(options.vault);
+  else if (binding) {
+    const bound = registry.vaults.find(v => v.id === binding.vault) || (binding.path ? binding : null);
+    // Never fall through to BRAIN_ROOT here: that is the wrong-vault write this guards.
+    if (!bound) throw new Error(`This project is bound to vault ${binding.vault}, which is not in ${join(home(), 'registry.json')}. Re-run brain init --vault <URL-or-local-path>.`);
+    const fromEnv = env && lookup(env);
+    if (fromEnv && sameVault(fromEnv, bound)) record = fromEnv;
+    else {
+      if (env) process.stderr.write(`VAULT: binding ${bound.name || basename(resolve(bound.path))} overrides BRAIN_ROOT=${env}\n`);
+      record = bound;
+    }
+  }
+  else if (env) record = lookup(env);
   if (!record) throw new Error('No vault binding. Run brain init --vault <URL-or-local-path>.');
   const path = assertVault(record.path);
   if (record.identity && identityForPath(path) !== record.identity) throw new Error('Vault remote changed since registration; re-register the intended vault.');
