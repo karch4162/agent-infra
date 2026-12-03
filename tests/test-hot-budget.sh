@@ -383,6 +383,32 @@ for want in \
     "brain/skills/save/SKILL.md step 3 must keep this sentence"
 done
 
+# --- 17. save --docs-only skips the session log and hot.md (INNOV-430) ---
+# A batch job that only indexes repo docs must not rewrite every user's hot.md
+# or log a session that did no work. Negative control: drop the section (or any
+# of these sentences) and this fails.
+echo "--- 17. save docs-only mode ---"
+SAVE_MD="$(tr -d '\r' <"$REPO_ROOT/brain/skills/save/SKILL.md")"
+DOCS="$(printf '%s\n' "$SAVE_MD" | awk '/^## Docs-only mode/{on=1; print; next} /^## /{on=0} on')"
+for want in \
+  '/brain:save --docs-only' \
+  '**Skip step 2 (session log) and step 3 (`wiki/hot.md`).**' \
+  'Nothing under `logs/` is written, and `wiki/hot.md` is not read, pinned or rewritten.' \
+  '**Skip step 5**' \
+  '**Run step 5b**' \
+  '**Run step 5c only if 5b wrote or changed a note.**' \
+  'save: <date> docs-only' \
+  'are not on `.saveinclude`' \
+  'A full save (no argument) is unchanged.'; do
+  assert_contains "save-docs-only/has:$want" "$want" "$DOCS" \
+    "brain/skills/save/SKILL.md must carry a '## Docs-only mode' section with this sentence"
+done
+# The full save keeps its log and hot.md steps.
+for want in '2. **Write the session log**' '3. **Refresh `wiki/hot.md`'; do
+  assert_contains "save-full/still-has:$want" "$want" "$SAVE_MD" \
+    "a full save must still write the log and refresh hot.md"
+done
+
 # ================================================================= SUMMARY ==
 echo
 echo "$PASSED passed, $FAILED failed"
