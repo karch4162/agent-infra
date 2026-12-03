@@ -163,14 +163,15 @@ def by_dispatch(d, dispatch, task):
     for k, v in d['issues'].items():
         if v['dispatch'] == dispatch or v['task'] == task: return k
 def pr_number(v, workspace=None):
-    """The issue's PR: the state's, else Orca's linkedPR (which lags), else gh by the worktree's
-    branch. A workspace id (worker-show's) picks the worktree by identity, not by name."""
+    """The issue's PR: the state's, else Orca's linkedPR (which lags). Given a workspace id
+    (worker-show's), the worktree is picked by identity and, failing linkedPR, gh is asked by
+    its branch; a name match never reaches gh (names collide across repos)."""
     if v['pr']: return v['pr']
     for w in oj('worktree', 'list').get('worktrees', []):
         if (w.get('id') == workspace) if workspace else (w.get('displayName') == v['slug']):
             if (w.get('linkedPR') or {}).get('number'): return w['linkedPR']['number']
             branch = (w.get('branch') or '').replace('refs/heads/', '', 1)
-            if not branch: continue
+            if not (workspace and branch): continue
             try: rows = json.loads(gh('pr', 'list', '--head', branch, '--state', 'all', '--json', 'number') or '[]')
             except ValueError: rows = []
             if rows: return rows[0]['number']

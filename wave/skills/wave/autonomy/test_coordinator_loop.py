@@ -525,6 +525,11 @@ class SettledRecovery(unittest.TestCase):
         v = self.d["issues"]["ABC-7"]
         self.assertEqual((v["status"], v["pr"]), ("done", 329))
 
+    def test_a_name_match_never_asks_gh_by_branch(self):
+        # names collide across repos; only worker-show's workspace identity reaches gh
+        self.assertIsNone(cl.pr_number(issue(status="running", pr=None)))
+        self.assertFalse([c for c in self.gh_calls if c[:2] == ("pr", "list")])
+
     def test_a_worker_done_in_the_batch_wins_over_the_settled_lookup(self):
         v = self.send("worker_done", "DONE - ABC-7 - PR #303", outcome="succeeded")
         self.assertEqual((v["status"], v["pr"]), ("done", 303))
