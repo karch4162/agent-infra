@@ -312,6 +312,12 @@ worktree is kept. A non-default control folder (`WAVE_CONTROL_DIR`, `wave_run.py
 is passed to the worker's step command as `--control`, since an Orca worker's shell has no
 `WAVE_*` env (an env prefix would not run in a PowerShell Codex worker).
 Removing `STOP` does not resume them: a later explicit run picks the branch up.
+STOP also pauses auto-merges (INNOV-481): a PR the gate would merge is left open with the
+`wave-held` label and the PR comment `auto-merge paused by STOP; gate passed`; its ticket keeps
+the done state. Human-gated holds are unchanged. The WAVE line lists them as `paused by STOP`,
+apart from held. After `STOP` is removed, `coordinator.sh --resume <run>` (or the next tick)
+re-gates them, merges the ones that still pass and removes the label; one that no longer
+passes (a failed check) is held with that reason.
 
 The ticket follows the PR through the tick's tracker adapter (`jira_tracker.tracker_for`,
 by `WAVE_TRACKER`; INNOV-463): a held PR moves its ticket back to `WAVE_STATE_HELD` (default

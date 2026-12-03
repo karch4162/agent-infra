@@ -53,7 +53,7 @@ def drop_lock():   # the file stays: unlocking, not deleting, hands it on
 def reconcile(d):
     # --resume trusts GitHub, not the file: a merge that happened under a lost loop is still a merge.
     for k, v in d['issues'].items():
-        if v['status'] in ('running', 'done'):
+        if v['status'] in ('running', 'done', 'paused'):
             pr = pr_number(v)
             if pr and json.loads(gh('pr', 'view', str(pr), '--json', 'state')).get('state') == 'MERGED':
                 v.update(status='merged', pr=pr); log(k, f'PR #{pr} already merged; reconciled')
@@ -63,6 +63,9 @@ def reconcile(d):
             # worktree is swept by finish() (INNOV-472).
             v['mergedByHand'] = True; log(k, f"held PR #{v['pr']} merged by hand; ticket back to done")
             track(k, status=os.environ.get('WAVE_STATE_DONE'), comment=f"wave: held PR #{v['pr']} merged by hand")
+        if v['status'] == 'paused' and not stop_present():
+            # STOP is gone: settle re-gates the PR it paused (INNOV-481), with a fresh PENDING clock
+            v.update(status='done', doneAt=time.time()); log(k, f"PR #{v['pr']} unpaused; STOP removed, re-gating")
 def repo_worktrees():
     # name: selectors match every repo Orca manages (status.sh's cross-repo incident), so the
     # sweep reads this repo's own rows (any host) and removes by identity. Raises unless ps answered.
@@ -122,9 +125,12 @@ def report(d, walk):
     I = d['issues']
     merged = [f"{k} #{v['pr']}" for k, v in I.items() if v['status'] == 'merged']
     held = [f"{k}" + (f" #{v['pr']}" if v['pr'] else '') + f" - {v['reason']}" for k, v in I.items() if v['status'] == 'held']
+    paused = [f"{k} #{v['pr']}" for k, v in I.items() if v['status'] == 'paused']
     kept = [f"{k} ({v['sweepError']})" for k, v in I.items() if v.get('sweepError')]
     print(f"WAVE {d['run']}: merged {len(merged)} ({', '.join(merged) or '-'}); held {len(held)}"
-          + (": " + '; '.join(held) if held else '') + f"; walk: {walk}"
+          + (": " + '; '.join(held) if held else '')
+          + (f"; paused by STOP {len(paused)} ({', '.join(paused)}; remove STOP, then --resume)" if paused else '')
+          + f"; walk: {walk}"
           + (f"; NOT SWEPT {len(kept)}: " + '; '.join(kept) if kept else ''))
     print("Now: review the wave-held PRs (walk findings are review comments on them), and run /brain:save once.")
 def finish(walk=''):
@@ -182,6 +188,7 @@ def track(k, status=None, comment=None):
         try: getattr(t, what)(k, arg)
         except Exception as e: log(k, f'tracker {what} failed:', str(e)[:200])  # noqa: BLE001
 STOPPED = 'stopped by STOP'
+PAUSED = 'auto-merge paused by STOP; gate passed'
 def stop_present():
     # the worker's phrase alone is not proof: a failed worker that mentions it must still be rewound
     try:
@@ -320,10 +327,19 @@ def settle(d):
             # the walk's CONFLICT rebase still has the worker's terminal.
             v.update(status='walk', walkLines=lines); log(k, f'PR #{pr} waits for the pre-merge walk')
             oj('orchestration', 'worker-retain', '--dispatch', v['dispatch']); continue
+        if verdict == 'MERGE' and stop_present():
+            # STOP pauses auto-merges too (INNOV-481): the PR waits, ticket stays done, and a
+            # --resume after STOP is removed re-gates and merges it
+            v.update(status='paused', pausedByStop=True); log(k, f'PR #{pr}', PAUSED)
+            gh('pr', 'edit', str(pr), '--add-label', 'wave-held')
+            gh('pr', 'comment', str(pr), '--body', PAUSED)
+            oj('orchestration', 'worker-retain', '--dispatch', v['dispatch'])
+            track(k, comment=f"wave: PR #{pr} {PAUSED}"); continue
         if verdict == 'MERGE':
             if subprocess.run(['gh', 'pr', 'merge', str(pr), '--merge'], cwd=MAIN, capture_output=True).returncode == 0 \
                     or pr_merged(pr):
                 v['status'] = 'merged'; oj('orchestration', 'worker-release', '--dispatch', v['dispatch'])
+                if v.pop('pausedByStop', None): gh('pr', 'edit', str(pr), '--remove-label', 'wave-held')
                 sha = merge_sha(pr)
                 track(k, comment=f"wave: PR #{pr} merged" + (f" as {sha}" if sha else ''))
             else:
