@@ -1,6 +1,6 @@
 ---
 name: save
-description: "Persist the current brain working session: write a dated session log, refresh the hot.md cache, append to the operation log, and sync any changed graph mirrors. Trigger: /brain:save (when working in a brain vault)."
+description: "Persist the current brain working session: write a dated session log, refresh the hot.md cache, append to the operation log, and sync any changed graph mirrors. `/brain:save --docs-only` ingests covered repos' docs into the wiki with no session log or hot.md rewrite. Trigger: /brain:save [--docs-only] (when working in a brain vault)."
 ---
 
 # /brain:save — persist brain session context
@@ -259,6 +259,21 @@ Resolve the vault root as `$BRAIN_ROOT` (else the current project dir / cwd). Al
    bash "${CLAUDE_PLUGIN_ROOT}/bin/session.sh" --end   # from the vault root, or with BRAIN_ROOT=<vault> set
    ```
    A lingering record only costs a spurious `SESSION: WARN` next time, so this is tidiness rather than a guard — but run it anyway, including on the paths where step 0b blocked or step 6 refused.
+
+## Docs-only mode
+
+Invoked as `/brain:save --docs-only` (INNOV-430). Use it for a run that only indexes covered repos' docs into the wiki, such as a scheduled weekly ingest. It covers exactly step 5b's scope (`docs/`, `README`, top-level design docs); widening that scope to nested agent files is INNOV-433. A full save would log a session that did no work, and rewrite the shared `wiki/hot.md` for every vault user with "ingested docs". A full save (no argument) is unchanged.
+
+Run the steps above in order, with these differences:
+- **Run steps 0a, 0b and 1 as written.** 0a's working branch and pin are what step 6 commits on.
+- **Skip step 2 (session log) and step 3 (`wiki/hot.md`).** Nothing under `logs/` is written, and `wiki/hot.md` is not read, pinned or rewritten. Do not use `write-hot.sh` or `check-hot-budget.sh` in this mode.
+- **Skip step 5** (code graph builds and mirror sync). This mode indexes docs, not code.
+- **Run step 5b** for every covered repo, as written.
+- **Run step 5c only if 5b wrote or changed a note.** When it did not, skip 5c and step 4, report `Docs-only: nothing to ingest`, and go to steps 6b and 7 (nothing to commit or land, but 6b still returns the checkout to the default branch).
+- **Step 4 appends one line:** `- <date> — docs-only ingest: <n> link note(s), <m> draft(s) from <repos>.`
+- **Step 6 commits with `-m "save: <date> docs-only — <slug>"`**, then steps 6a, 6b, 7 and the findings drain run as written. The commit carries `wiki/log.md` and the concept graph. The notes 5b wrote are not on `.saveinclude`, so they stay in the working tree and go to review through a PR (drafts via [[promote]]), like any `wiki/` change. Never add them to the allowlist or commit them by hand.
+
+Output block: the lines below without `Log:` and `hot.md`, plus `Docs-only: <n> link note(s), <m> draft(s) from <repos>, left for PR review`.
 
 ## Output format
 
