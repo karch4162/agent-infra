@@ -323,6 +323,59 @@ st="$(boot bash "$WAVE/bootstrap.sh" --label sports)"
 assert_eq "boot-binding/exit-0" "0" "$st"
 assert_contains "boot-binding/team" "$(cat "$(CFG)" 2>/dev/null)" "WAVE_LINEAR_TEAM='SPO'"
 
+echo "--- 21b. bootstrap: the binding wins over a BRAIN_ROOT naming another vault (INNOV-462) ---"
+BOUND="$VAULT"
+rm -f "$(CFG)"
+new_vault '{"tracker": {"type": "jira", "project": "OTHER", "site": "other.atlassian.net"}}\n'
+st="$(boot BRAIN_ROOT="$VAULT" bash "$WAVE/bootstrap.sh" --label sports)"
+assert_eq "boot-precedence/exit-0" "0" "$st"
+assert_contains "boot-precedence/bound-team" "$(cat "$(CFG)" 2>/dev/null)" "WAVE_LINEAR_TEAM='SPO'"
+assert_not_contains "boot-precedence/not-env" "$(cat "$(CFG)" 2>/dev/null)" "OTHER"
+assert_contains "boot-precedence/warns" "$(cat "$BOX/boot.txt")" "VAULT: binding $(basename "$BOUND") overrides BRAIN_ROOT="
+# negative control: BRAIN_ROOT at the bound vault itself is no mismatch
+rm -f "$(CFG)"
+boot BRAIN_ROOT="$BOUND" bash "$WAVE/bootstrap.sh" --label sports >/dev/null
+assert_not_contains "boot-precedence/same-no-warn" "$(cat "$BOX/boot.txt")" "VAULT:"
+
+echo "--- 21b2. bootstrap: BRAIN_ROOT at a session worktree of the bound vault is kept (INNOV-462) ---"
+git -C "$BOUND" init -q -b main && git -C "$BOUND" add brain.json \
+  && git -C "$BOUND" -c user.name=t -c user.email=t@t.t commit -q -m seed
+SESS="$TMPROOT/sess-$RANDOM"
+git -C "$BOUND" worktree add -q -b sess462 "$SESS"
+printf '{"tracker": {"type": "linear", "team": "SESS"}}\n' >"$SESS/brain.json"  # tells the two apart
+rm -f "$(CFG)"
+st="$(boot BRAIN_ROOT="$SESS" bash "$WAVE/bootstrap.sh" --label sports)"
+assert_eq "boot-session/exit-0" "0" "$st"
+assert_contains "boot-session/session-team" "$(cat "$(CFG)" 2>/dev/null)" "WAVE_LINEAR_TEAM='SESS'"
+assert_not_contains "boot-session/no-warn" "$(cat "$BOX/boot.txt")" "VAULT:"
+rm -f "$(CFG)"
+
+echo "--- 21c. bootstrap: a linked worktree reads the main checkout's binding (INNOV-462) ---"
+WT="$TMPROOT/wt-$RANDOM"
+git -C "$BOX" worktree add -q -b wt462 "$WT"
+printf '{"version":1,\r\n"vault":"abc123"}\r\n' >"$BOX/.brain/config.json"  # CRLF binding parses the same
+st="$( (cd "$WT" && BRAIN_ROOT="$VAULT" bash "$WAVE/bootstrap.sh" --label sports) >"$BOX/boot.txt" 2>&1; echo $?)"
+assert_eq "boot-worktree/exit-0" "0" "$st"
+assert_contains "boot-worktree/bound-team" "$(cat "$WT/.claude/wave/config.env" 2>/dev/null)" "WAVE_LINEAR_TEAM='SPO'"
+
+echo "--- 21d. bootstrap: an unregistered binding never falls back to BRAIN_ROOT (INNOV-462) ---"
+rm -f "$(CFG)"
+printf '{"version":1,"vault":"not-registered"}\n' >"$BOX/.brain/config.json"
+st="$(boot BRAIN_ROOT="$VAULT" bash "$WAVE/bootstrap.sh" --label sports)"
+assert_eq "boot-unregistered/exit-2" "2" "$st"
+assert_contains "boot-unregistered/why" "$(cat "$BOX/boot.txt")" "not-registered is not in"
+if [[ ! -e "$(CFG)" ]]; then pass "boot-unregistered/no-write"; else fail "boot-unregistered/no-write" "config.env was written"; fi
+printf '{"version":1, truncated' >"$BOX/.brain/config.json"
+st="$(boot BRAIN_ROOT="$VAULT" bash "$WAVE/bootstrap.sh" --label sports)"
+assert_eq "boot-malformed/exit-2" "2" "$st"
+assert_contains "boot-malformed/why" "$(cat "$BOX/boot.txt")" "unreadable or not a JSON object"
+if [[ ! -e "$(CFG)" ]]; then pass "boot-malformed/no-write"; else fail "boot-malformed/no-write" "config.env was written"; fi
+# GIT_DIR naming the bound vault must not make another BRAIN_ROOT look like the same vault
+printf '{"version":1,"vault":"abc123"}\n' >"$BOX/.brain/config.json"
+st="$(boot GIT_DIR="$BOUND/.git" BRAIN_ROOT="$VAULT" bash "$WAVE/bootstrap.sh" --label sports)"
+assert_contains "boot-gitdir/warns" "$(cat "$BOX/boot.txt")" "VAULT: binding"
+rm -f "$(CFG)"
+
 echo "--- 22. bootstrap: an existing config.env is byte-identical ---"
 new_sandbox ""
 mkdir -p "$BOX/.claude/wave"

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -78,6 +78,77 @@ test('a linked worktree outside the project uses the main checkout binding', t =
   const s = f.run('status', '--project', wt);
   assert.equal(s.exit, 0, JSON.stringify(s));
   assert.equal(resolve(s.vault?.path ?? s.path), resolve(a.vault.path));
+});
+
+// INNOV-462: a machine-wide BRAIN_ROOT is the default for unbound projects, not an
+// override of a project's own binding.
+const canon = p => realpathSync.native(resolve(p)); // a Windows 8.3 short path and its long form compare equal
+function vaultOf(f, cwd, env, ...args) {
+  const r = spawnSync(process.execPath, [cli, 'status', ...args], { cwd, encoding: 'utf8',
+    env: { ...process.env, BRAIN_HOME: f.home, BRAIN_ROOT: '', BRAIN_SESSION_ID: '', CLAUDE_PROJECT_DIR: '', ...env } });
+  let data = {}; try { data = JSON.parse(r.stdout); } catch {}
+  return { path: data.path && canon(data.path), exit: r.status, err: r.stderr, out: r.stdout };
+}
+function boundProject(t) {
+  const f = fixture(t);
+  const other = fixture(t).source; // a second, unrelated vault: the global BRAIN_ROOT
+  git(f.project, 'init', '-b', 'main');
+  const a = f.run('init', '--vault', f.source);
+  assert.equal(a.exit, 0, JSON.stringify(a));
+  git(f.project, 'add', '.gitignore'); git(f.project, '-c', 'user.name=T', '-c', 'user.email=t@example.invalid', 'commit', '-m', 'seed');
+  return { f, other, bound: canon(a.vault.path) };
+}
+
+test('a project binding wins over a global BRAIN_ROOT naming another vault, and says so once (INNOV-462)', t => {
+  const { f, other, bound } = boundProject(t);
+  const r = vaultOf(f, f.project, { BRAIN_ROOT: other });
+  assert.equal(r.exit, 0, r.err);
+  assert.equal(r.path, bound);
+  const warned = r.err.split(/\r?\n/).filter(l => l.startsWith('VAULT: binding '));
+  assert.equal(warned.length, 1, r.err);
+  assert.match(warned[0], /overrides BRAIN_ROOT=/);
+  // negative control: no BRAIN_ROOT, no warning
+  assert.doesNotMatch(vaultOf(f, f.project, {}).err, /VAULT:/);
+});
+
+test('a linked worktree with no .brain/ uses the main checkout binding over BRAIN_ROOT (INNOV-462)', t => {
+  const { f, other, bound } = boundProject(t);
+  const wt = join(f.dir, 'elsewhere', 'worker'); git(f.project, 'worktree', 'add', '-b', 'worker', wt);
+  const r = vaultOf(f, wt, { BRAIN_ROOT: other });
+  assert.equal(r.exit, 0, r.err);
+  assert.equal(r.path, bound);
+});
+
+test('an unbound project still honours BRAIN_ROOT, and --vault overrides a binding (INNOV-462)', t => {
+  const { f, other, bound } = boundProject(t);
+  const loose = join(f.dir, 'loose'); mkdirSync(loose);
+  const r = vaultOf(f, loose, { BRAIN_ROOT: other });
+  assert.equal(r.exit, 0, r.err);
+  assert.equal(r.path, canon(other));
+  const v = vaultOf(f, f.project, { BRAIN_ROOT: bound }, '--vault', other);
+  assert.equal(v.exit, 0, v.err);
+  assert.equal(v.path, canon(other));
+  assert.doesNotMatch(v.err, /VAULT:/);
+});
+
+test('BRAIN_ROOT at a session worktree of the bound vault is kept, not overridden (INNOV-462)', t => {
+  const { f, bound } = boundProject(t);
+  const s = f.run('session', 'start', '--session', 'kept-462');
+  assert.equal(s.exit, 0, JSON.stringify(s));
+  const r = vaultOf(f, f.project, { BRAIN_ROOT: s.path });
+  assert.equal(r.exit, 0, r.err);
+  assert.equal(r.path, canon(s.path));
+  assert.notEqual(r.path, bound);
+  assert.doesNotMatch(r.err, /VAULT:/);
+});
+
+test('a binding whose vault is not registered fails instead of falling back to BRAIN_ROOT (INNOV-462)', t => {
+  const { f, other } = boundProject(t);
+  writeFileSync(join(f.project, '.brain/config.json'), JSON.stringify({ version: 1, vault: 'not-registered' }));
+  const r = vaultOf(f, f.project, { BRAIN_ROOT: other });
+  assert.notEqual(r.exit, 0);
+  assert.equal(r.path, undefined);
+  assert.match(r.out, /not-registered/);
 });
 
 test('sync advances clean snapshots and preserves dirty or diverged work', t => {

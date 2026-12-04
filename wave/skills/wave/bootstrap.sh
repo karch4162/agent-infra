@@ -41,27 +41,44 @@ done
 
 winpath() { cygpath -m "$1" 2>/dev/null || echo "$1"; }  # Windows python cannot read /c/...
 
-# Vault: $BRAIN_ROOT, else this repo's .brain/config.json binding (a registry id
-# under $BRAIN_HOME, or a direct path) - the same order brain/core/vaults.mjs uses.
+# Vault: this repo's .brain/config.json binding (a registry id under $BRAIN_HOME, or
+# a direct path), else $BRAIN_ROOT - the order brain/core/vaults.mjs uses (INNOV-462).
+# .brain/ is gitignored, so a linked worktree reads the main checkout's binding.
+# A binding that does not resolve never falls back to $BRAIN_ROOT.
 # Prints the tracker as three lines: type, project-or-team, site.
+COMMON="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"
+MAIN="${COMMON%/*}"
 FROM_VAULT="$(python -c '
-import json, os, sys
-root, brain_root, brain_home = sys.argv[1:4]
+import json, os, subprocess, sys
+root, main, brain_root, brain_home = sys.argv[1:5]
 def load(p):
     try:
         with open(p, encoding="utf-8-sig") as f: return json.load(f)
     except (OSError, ValueError): return None
 vault, why = None, "no BRAIN_ROOT and no .brain/config.json binding"
-if brain_root:
+bf = next((p for p in [os.path.join(d, ".brain", "config.json") for d in (root, main) if d] if os.path.exists(p)), None)
+b = bf and load(bf)
+if bf and not isinstance(b, dict):
+    why = "%s is unreadable or not a JSON object" % bf  # never fall back to BRAIN_ROOT
+elif bf:
+    vault = b.get("path")
+    if not vault:
+        reg = load(os.path.join(brain_home, "registry.json")) or {}
+        vault = next((v.get("path") for v in reg.get("vaults", []) if v.get("id") == b.get("vault")), None)
+        why = "vault %s is not in %s" % (b.get("vault"), os.path.join(brain_home, "registry.json"))
+    # Same vault = same origin remote, else same git dir (a session worktree of it).
+    def ident(p):
+        def g(*a):
+            env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR")}
+            try: return subprocess.run(["git", "-C", p] + list(a), capture_output=True, text=True, env=env).stdout.strip()
+            except OSError: return ""
+        d = g("rev-parse", "--path-format=absolute", "--git-common-dir")
+        return g("config", "--get", "remote.origin.url") or (d and os.path.normcase(os.path.realpath(d))) or os.path.normcase(os.path.realpath(p))
+    if vault and brain_root:
+        if ident(vault) == ident(brain_root): vault = brain_root
+        else: sys.stderr.write("VAULT: binding %s overrides BRAIN_ROOT=%s\n" % (os.path.basename(os.path.normpath(vault)), brain_root))
+elif brain_root:
     vault = brain_root
-else:
-    b = load(os.path.join(root, ".brain", "config.json"))
-    if b:
-        vault = b.get("path")
-        if not vault:
-            reg = load(os.path.join(brain_home, "registry.json")) or {}
-            vault = next((v.get("path") for v in reg.get("vaults", []) if v.get("id") == b.get("vault")), None)
-            why = "vault %s is not in %s" % (b.get("vault"), os.path.join(brain_home, "registry.json"))
 t = (load(os.path.join(vault, "brain.json")) or {}).get("tracker") if vault else None
 if vault and not isinstance(t, dict): why = "%s/brain.json has no tracker" % vault
 t = t if isinstance(t, dict) else {}
@@ -71,7 +88,7 @@ print(kind)
 print((t.get("team") or t.get("project") or "") if kind == "linear" else (t.get("list") or t.get("project") or ""))
 print(t.get("site") or "")
 print(why)
-' "$(winpath "$ROOT")" "$(winpath "${BRAIN_ROOT:-}")" "$(winpath "${BRAIN_HOME:-$HOME/.brain}")" | tr -d '\r')" || {
+' "$(winpath "$ROOT")" "$(winpath "$MAIN")" "$(winpath "${BRAIN_ROOT:-}")" "$(winpath "${BRAIN_HOME:-$HOME/.brain}")" | tr -d '\r')" || {
   echo "wave: could not read the vault's brain.json (is python on PATH?)" >&2; exit 1
 }
 V_TYPE="$(sed -n 1p <<<"$FROM_VAULT")"
