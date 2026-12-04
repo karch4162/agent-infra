@@ -733,6 +733,28 @@ assert_contains "coord-sweep/hand-merged-held-swept" "$rm_log" "worktree rm --wo
 assert_not_contains "coord-sweep/other-repo-untouched" "$rm_log" "other-repo"
 assert_not_contains "coord-sweep/held-open-kept" "$rm_log" "abc-2"
 assert_not_contains "coord-sweep/nothing-unswept" "$out" "NOT SWEPT"
+# the loop logs to a file beside the state, not to this job's pipe (INNOV-480)
+assert_eq "coord-log/file-written" "0" "$([ -s "$BOX/.wave-run.run_t.log" ] && echo 0 || echo 1)"
+
+# --- coordinator refusal vs crash (INNOV-480): a live loop holding the run lock is
+# supervision, not a crash; a loop that really dies still says "crashed".
+python -c 'import fcntl,sys,time
+f=open(sys.argv[1],"a+b"); fcntl.flock(f.fileno(),fcntl.LOCK_EX); f.seek(0); f.truncate(); f.write(b"4242"); f.flush()
+open(sys.argv[2],"w").close(); time.sleep(60)' "$BOX/.wave-run.run_t.json.lock" "$CO/held" &
+HOLDER=$!
+i=0; while [ ! -f "$CO/held" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
+st=0; (cd "$BOX" && PATH="$CO/bin:$PATH" HOME="$CO/home" CO="$CO" BOX="$BOX" bash "$WAVE/coordinator.sh" --resume run_t) >"$CO/refuse.txt" 2>&1 || st=$?
+kill "$HOLDER" 2>/dev/null; wait "$HOLDER" 2>/dev/null
+out="$(cat "$CO/refuse.txt")"
+assert_eq "coord-refuse/exit-2" "2" "$st"
+assert_contains "coord-refuse/supervision-continues" "$out" "supervision continues in that pid"
+assert_contains "coord-refuse/names-pid" "$out" "pid 4242"
+assert_not_contains "coord-refuse/no-crashed" "$out" "crashed"
+assert_not_contains "coord-refuse/no-report" "$out" "WAVE run_t"
+echo '{"run": "run_t", "issues": {' >"$BOX/.wave-run.run_t.json"   # unreadable state: a real crash
+st=0; (cd "$BOX" && PATH="$CO/bin:$PATH" HOME="$CO/home" CO="$CO" BOX="$BOX" bash "$WAVE/coordinator.sh" --resume run_t) >"$CO/crash.txt" 2>&1 || st=$?
+assert_eq "coord-crash/exit-1" "1" "$st"
+assert_contains "coord-crash/says-crashed" "$(cat "$CO/crash.txt")" "coordinator loop crashed"
   ;;
 esac
 echo

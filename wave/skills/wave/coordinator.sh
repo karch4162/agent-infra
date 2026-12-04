@@ -19,14 +19,19 @@
 # The pre-merge walk runs only when worker-list shows nothing live: the walker owns
 # the shared database, and that ordering is the whole safety argument. A PR that asked
 # for a walk is never merged unwalked: a BLOCKED walk holds it.
-# Known limits (v1): a worker that dies without worker_done leaves the loop waiting
-# (resolve it with worker-stop/abandon per the Orca recovery reference, then --resume);
+# The loop logs to <main checkout>/.wave-run.<run>.log, never to this job's pipe, and this
+# script tails it: a wave may outlive the job that launched it, and the loop keeps gating
+# (INNOV-480). A dispatch that settled while its worker_done went to a lost loop is gated
+# from worker-show on --resume and on every poll.
+# Known limits (v1): a worker that dies unsettled without worker_done is held at the
+# turn-end cap or waits (resolve it with worker-stop/abandon, then --resume);
 # an issue held on a question stays held after the human answers (merge it by hand).
 # STOP (INNOV-454): spawn.sh refuses while the control folder's STOP file exists, and a
 # worker that ended on it at a step boundary is held as "stopped by STOP", ticket untouched.
 # Bash 3.2-safe: every map lives in the state JSON, handled by python.
 set -uo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+export PYTHONUTF8=1   # gh/orca print UTF-8; cp1252 failed on a PR body's em dash (INNOV-480)
 [ "$WAVE_RUNTIME" = orca ] || { echo "wave: coordinator.sh needs WAVE_RUNTIME=orca; the direct runtime is supervised by autonomy/autonomy_tick.py" >&2; exit 1; }
 REPO_ID="$(orca_repo_id)"
 [ -n "$REPO_ID" ] || { echo "$MAIN_CHECKOUT is not registered with Orca" >&2; exit 1; }
@@ -41,7 +46,8 @@ else
 fi
 STATE="$MAIN_CHECKOUT/.wave-run.$RUN.json"
 [ -f "$STATE" ] || echo "{\"run\":\"$RUN\",\"issues\":{}}" > "$STATE"
-echo "RUN $RUN  state $STATE"
+LOG="${STATE%.json}.log"
+echo "RUN $RUN  state $STATE  log $LOG"
 
 # held PRs are findable later even after the Run is gone
 (cd "$MAIN_CHECKOUT" && gh label create wave-held --color B60205 --description "wave coordinator held this PR for a human" --force >/dev/null 2>&1) || true
@@ -74,16 +80,35 @@ WAVE_CONFIG="$(cygpath -m "$WAVE_CONFIG" 2>/dev/null || echo "$WAVE_CONFIG")"; e
 export WAVE_STATE_HELD="${WAVE_STATE_HELD:-$WAVE_STATE_START}"
 # How long a live worker may sit after its turn ended without worker_done (default 60).
 export WAVE_TURN_END_GRACE_MIN
+# The loop writes only to $LOG; this job just tails it. Its stdout was this job's pipe, and
+# when the job hit /wave's 2h cap the orphaned loop wedged on that dead pipe, holding the
+# run lock (INNOV-480). Exit 3 is take_lock refusing: another loop owns the run.
+loop() {
+  local off tp rc
+  off=$(( $(wc -c <"$LOG" 2>/dev/null || echo 0) + 1 )); : >>"$LOG"
+  tail -c +"$off" -f "$LOG" & tp=$!
+  python "$WAVE_HOME_NATIVE/autonomy/coordinator_loop.py" "$@" >>"$LOG" 2>&1; rc=$?
+  sleep 1; { kill "$tp"; wait "$tp"; } 2>/dev/null   # ponytail: 1s for tail to print the last lines
+  return "$rc"
+}
+refused() {
+  echo "wave: another coordinator loop (pid $(head -c 32 "$STATE.lock" 2>/dev/null || echo ?)) owns $RUN; supervision continues in that pid (progress: $LOG). Once it exits, --resume $RUN again for the walk, sweep and report." >&2
+  exit 2
+}
 # A crashed loop must not fall through to the report: that printed "merged 0; held 0"
 # as if the wave had settled, while every worker was still running unsupervised.
-python "$WAVE_HOME_NATIVE/autonomy/coordinator_loop.py" || { echo "wave: coordinator loop crashed (traceback above); workers are unsupervised. Fix, then: bash \"\$WAVE/coordinator.sh\" --resume $RUN" >&2; exit 1; }
+loop; rc=$?
+[ "$rc" -eq 3 ] && refused
+[ "$rc" -eq 0 ] || { echo "wave: coordinator loop crashed (traceback in $LOG); workers are unsupervised. Fix, then: bash \"\$WAVE/coordinator.sh\" --resume $RUN" >&2; exit 1; }
 
 # --- walk, merge the walked, sweep, report (only when nothing is live) -------
 LIVE="$(orca orchestration worker-list --run "$RUN" --terminal-state active --json 2>/dev/null | python -c "import sys,json;print(len(json.load(sys.stdin).get('result',{}).get('workers',[])))" 2>/dev/null || echo "?")"
 [ "$LIVE" = "0" ] || { echo "not walking: worker-list still shows $LIVE active worker(s); resolve, then --resume $RUN" >&2; exit 2; }
 # One walk of every gated PR that asked for one, merged together on wave/integrate-<run>;
 # the clean ones go back through the gate and merge, a finding holds its PR (INNOV-473).
-python "$WAVE_HOME_NATIVE/autonomy/coordinator_loop.py" --walk || { echo "wave: pre-merge walk crashed (traceback above); nothing unwalked was merged. Fix, then: bash \"\$WAVE/coordinator.sh\" --resume $RUN" >&2; exit 1; }
+loop --walk; rc=$?
+[ "$rc" -eq 3 ] && refused
+[ "$rc" -eq 0 ] || { echo "wave: pre-merge walk crashed (traceback in $LOG); nothing unwalked was merged. Fix, then: bash \"\$WAVE/coordinator.sh\" --resume $RUN" >&2; exit 1; }
 
 MERGED="$(python -c "import sys,json;print(' '.join(k for k,v in json.load(open(sys.argv[1]))['issues'].items() if v['status']=='merged'))" "$STATE")"
 
@@ -101,4 +126,7 @@ fi
 # Sweep by the state file, not Orca's lagging PR-state view (INNOV-472): merged and
 # hand-merged held issues lose their worktree; held, open ones keep it for the human. A
 # worktree that would not go is named in the WAVE line, never dropped.
-python "$WAVE_HOME_NATIVE/autonomy/coordinator_loop.py" --finish
+# short, and its WAVE line is the result: printed here, not through the tail
+python "$WAVE_HOME_NATIVE/autonomy/coordinator_loop.py" --finish; rc=$?
+[ "$rc" -eq 3 ] && refused
+exit "$rc"
