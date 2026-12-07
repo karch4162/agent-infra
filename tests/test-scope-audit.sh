@@ -363,6 +363,18 @@ status="$(run_audit --graph "$(to_native "$TMPROOT/c2-bypass.json")" \
 assert_eq "external-import/file-shaped-node-still-refused" "OUT-OF-SCOPE" "$(audit_verdict)" "output: [$(audit_all)]"
 assert_contains "external-import/names-file-shaped-node" "tests/login.ts" "$(audit_all)"
 
+# An extensionless real file in that shape is caught by existing in the checkout.
+REPO_DF="$TMPROOT/repoDF"
+make_repo "$REPO_DF" src services
+printf 'FROM node:20\n' >"$REPO_DF/Dockerfile"
+printf '{"nodes":[%s,%s,%s],"links":[]}\n' \
+  "$(file_node src_index src/index.ts)" "$(file_node services_index services/index.ts)" \
+  "$(ext_node dockerfile Dockerfile)" >"$TMPROOT/c2-dockerfile.json"
+status="$(run_audit --graph "$(to_native "$TMPROOT/c2-dockerfile.json")" \
+  --repo-root "$(to_native "$REPO_DF")" --name demo)"
+assert_eq "external-import/extensionless-repo-file-still-refused" "OUT-OF-SCOPE" "$(audit_verdict)" "output: [$(audit_all)]"
+assert_contains "external-import/names-dockerfile" "Dockerfile" "$(audit_all)"
+
 # Direction (b): an external specifier shaped like a top-level dir must not make
 # that dir look present. `services/` has no real node here, so it is missing.
 printf '{"nodes":[%s,%s],"links":[]}\n' \
