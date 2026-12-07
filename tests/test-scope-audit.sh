@@ -353,6 +353,16 @@ assert_contains "external-import/names-spec-file" "src/cart.spec.ts" "$(audit_al
 assert_contains "external-import/counts-only-real-files" "2 file(s) out of scope" "$(audit_first_line)"
 assert_not_contains "external-import/package-not-listed" "@playwright/test" "$(audit_all)"
 
+# A file node in the external shape (label == path, no source_location) is still
+# a file: the extension keeps it audited, so the shape is not a bypass.
+printf '{"nodes":[%s,%s,%s],"links":[]}\n' \
+  "$(file_node src_index src/index.ts)" "$(file_node services_index services/index.ts)" \
+  "$(ext_node t_login tests/login.ts)" >"$TMPROOT/c2-bypass.json"
+status="$(run_audit --graph "$(to_native "$TMPROOT/c2-bypass.json")" \
+  --repo-root "$(to_native "$REPO_A")" --name demo)"
+assert_eq "external-import/file-shaped-node-still-refused" "OUT-OF-SCOPE" "$(audit_verdict)" "output: [$(audit_all)]"
+assert_contains "external-import/names-file-shaped-node" "tests/login.ts" "$(audit_all)"
+
 # Direction (b): an external specifier shaped like a top-level dir must not make
 # that dir look present. `services/` has no real node here, so it is missing.
 printf '{"nodes":[%s,%s],"links":[]}\n' \

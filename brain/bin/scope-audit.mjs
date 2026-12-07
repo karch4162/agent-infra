@@ -254,9 +254,14 @@ function nodeFile(n) {
 // source_file is the specifier itself: it equals the label and has no
 // source_location. Real file nodes carry a source_location or a label that
 // differs from the path (INNOV-488). It names no repo file, so neither direction
-// counts it.
+// counts it. Anything with a file extension is still audited: a dotted package
+// (`chart.js`) stays counted as before, a file node in this shape never escapes.
 function isExternalImport(n, f) {
-  return !n.source_location && f === String(n.label ?? '').replace(/\\/g, '/').trim();
+  return (
+    !n.source_location &&
+    f === String(n.label ?? '').replace(/\\/g, '/').trim() &&
+    !/\.[A-Za-z0-9]+$/.test(f.split('/').pop())
+  );
 }
 
 // Graph paths may be repo-relative or absolute; both must reduce to the same
