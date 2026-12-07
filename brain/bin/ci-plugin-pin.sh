@@ -99,10 +99,14 @@ fi
 
 # Look before writing: a failed lookup must not push, and an open PR already at this
 # release is left alone (no daily force-push of identical content).
-open=$("$GH" pr list --head "$BRANCH" --state open --json url,title --jq '.[] | .url + "\t" + .title') ||
+# --head matches the branch name in ANY repo, so a fork PR from a branch called
+# brain-ci/plugin-pin is listed too; only this repo's own branch is ours.
+open=$("$GH" pr list --head "$BRANCH" --state open --json url,title,isCrossRepository \
+  --jq '.[] | .url + "\t" + (.isCrossRepository | tostring) + "\t" + .title') ||
   refuse "could not list open PRs for $BRANCH"
-pr_url=$(printf '%s\n' "$open" | head -n 1 | cut -f1)
-if [ -n "$pr_url" ] && [ "$(printf '%s\n' "$open" | head -n 1 | cut -f2-)" = "$title" ]; then
+own=$(printf '%s\n' "$open" | awk -F'\t' '$2 == "false" { print; exit }')
+pr_url=$(printf '%s\n' "$own" | cut -f1)
+if [ -n "$pr_url" ] && [ "$(printf '%s\n' "$own" | cut -f3-)" = "$title" ]; then
   echo "PLUGIN-PIN: PENDING $new_tag - $pr_url"; exit 0
 fi
 

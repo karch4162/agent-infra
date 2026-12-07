@@ -47,13 +47,21 @@ jobs:
       PLUGIN_REPO: karch4162/agent-infra
       PLUGIN_DIR: .brain-ci/plugin
     steps:
+      # Always the default branch, whatever ref a dispatch names: the PR is built on it
+      # and its pin decides which plugin code runs below.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
 
       # Same step as brain-mirrors.yml: the pinned release's code is what runs below.
       - name: Require an immutable plugin pin
         run: |
+          # The bot's branch carries an unmerged pin; nothing may run it before a human merges.
+          if [ "${GITHUB_REF_NAME:-}" = brain-ci/plugin-pin ]; then
+            echo "::error::refusing to run from brain-ci/plugin-pin: its pin is unreviewed until merged"
+            exit 1
+          fi
           PLUGIN_REF=$(tr -d '\r' < .github/brain-plugin-ref | sed 's/#.*//' | tr -d ' \t' | grep -v '^$' || true)
           if ! [[ "$PLUGIN_REF" =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error::.github/brain-plugin-ref must hold one 40-hex brain release commit SHA, not '$PLUGIN_REF'"

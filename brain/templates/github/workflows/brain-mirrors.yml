@@ -96,6 +96,11 @@ jobs:
       # source token and merges its own PRs. brain-plugin-pin.yml proposes each bump.
       - name: Require an immutable plugin pin
         run: |
+          # The bot's branch carries an unmerged pin; nothing may run it before a human merges.
+          if [ "${GITHUB_REF_NAME:-}" = brain-ci/plugin-pin ]; then
+            echo "::error::refusing to run from brain-ci/plugin-pin: its pin is unreviewed until merged"
+            exit 1
+          fi
           PLUGIN_REF=$(tr -d '\r' < .github/brain-plugin-ref | sed 's/#.*//' | tr -d ' \t' | grep -v '^$' || true)
           if ! [[ "$PLUGIN_REF" =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error::.github/brain-plugin-ref must hold one 40-hex brain release commit SHA, not '$PLUGIN_REF'"

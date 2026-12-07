@@ -93,6 +93,8 @@ for wf in "$WF_MIR" "$WF_PIN"; do
   assert_eq "$n: pin step exports a CRLF pin with its comment stripped" "$SHA_A" "$(run_pin_step "$wf" "$d")"
   printf '# the brain release CI runs\n\n%s\n' "$SHA_A" > "$d/.github/brain-plugin-ref"
   assert_eq "$n: pin step skips comment and blank lines" "$SHA_A" "$(run_pin_step "$wf" "$d")"
+  assert_eq "$n: pin step runs on the default branch" "$SHA_A" "$(GITHUB_REF_NAME=main run_pin_step "$wf" "$d")"
+  assert_eq "$n: pin step refuses the bot's unmerged branch" "EXIT" "$(GITHUB_REF_NAME=brain-ci/plugin-pin run_pin_step "$wf" "$d")"
   for bad in brain--v0.25.1 main 3d3c42e5 FILL-IN-brain-release-commit-sha "$SHA_A
 $SHA_A" "$(echo "$SHA_A" | tr a-f A-F)"; do
     printf '%s\n' "$bad" > "$d/.github/brain-plugin-ref"
@@ -103,6 +105,11 @@ $SHA_A" "$(echo "$SHA_A" | tr a-f A-F)"; do
 done
 if [[ -f "$WF_PIN" ]]; then
   w=$(tr -d '\r' < "$WF_PIN")
+  if printf '%s\n' "$w" | grep -qF 'ref: ${{ github.event.repository.default_branch }}'; then
+    pass "brain-plugin-pin.yml: builds the PR on the default branch, whatever ref was dispatched"
+  else
+    fail "brain-plugin-pin.yml: the vault checkout must pin ref to the default branch"
+  fi
   assert_eq "brain-plugin-pin.yml: never merges a PR" "" "$(printf '%s\n' "$w" | grep -E 'gh pr merge|--auto' || true)"
   assert_eq "brain-plugin-pin.yml: holds no source-repo credential" "" "$(printf '%s\n' "$w" | grep -E 'BRAIN_SOURCE|create-github-app-token' || true)"
   if printf '%s\n' "$w" | grep -q 'ci-plugin-pin.sh'; then pass "brain-plugin-pin.yml: runs ci-plugin-pin.sh"; else fail "brain-plugin-pin.yml: must run ci-plugin-pin.sh"; fi
@@ -163,7 +170,8 @@ git -C "$V" commit -qm vault
 git clone -q --bare "$V" "$T/vault-origin.git"
 git -C "$V" remote add origin "$T/vault-origin.git"
 
-# Fake gh: one open PR at most, kept in $T/gh/open as "<url>\t<title>".
+# Fake gh: our one open PR at most, kept in $T/gh/open as "<url>\tfalse\t<title>".
+# $T/gh/fork holds a fork PR from a same-named branch (isCrossRepository true), listed first.
 mkdir -p "$T/bin" "$T/gh"
 cat > "$T/bin/gh" <<'EOF'
 #!/usr/bin/env bash
@@ -176,13 +184,13 @@ done
 case "$1 $2" in
   "pr list")
     [[ -f "$d/fail-list" ]] && exit 1
-    [[ -f "$d/open" ]] && cut -f1,2 "$d/open"; exit 0 ;;
+    cat "$d/fork" "$d/open" 2>/dev/null; exit 0 ;;
   "pr create")
     n=$(( $(cat "$d/n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$d/n"
-    printf 'https://github.com/o/v/pull/%s\t%s\n' "$n" "$title" > "$d/open"
+    printf 'https://github.com/o/v/pull/%s\tfalse\t%s\n' "$n" "$title" > "$d/open"
     cp "$body" "$d/body"; echo "https://github.com/o/v/pull/$n"; exit 0 ;;
   "pr edit")
-    printf '%s\t%s\n' "$3" "$title" > "$d/open"; cp "$body" "$d/body"; exit 0 ;;
+    printf '%s\tfalse\t%s\n' "$3" "$title" > "$d/open"; cp "$body" "$d/body"; exit 0 ;;
 esac
 exit 1
 EOF
@@ -220,7 +228,12 @@ assert_eq "dry run: no PR created" "0" "$(gh_count create)"
 reset_vault
 
 # --- 3. newer tag: updated pin, one PR naming both versions ------------------------
+# A fork PR from a branch with the same name and the exact title is not ours: it must
+# neither count as PENDING nor be edited (gh pr list --head matches forks too).
+printf 'https://github.com/o/v/pull/99\ttrue\tchore(brain): pin the CI plugin to brain--v0.10.1\n' > "$T/gh/fork"
 out=$(BASE=main pin); rc=$?
+assert_not_contains "fork PR: never taken as our PENDING PR" "$out" "PENDING"
+assert_not_contains "fork PR: never edited" "$(cat "$T/gh/log" 2>/dev/null)" "pull/99"
 assert_eq "newer tag: exit 0" "0" "$rc"
 assert_contains "newer tag: UPDATED old -> new" "$out" "PLUGIN-PIN: UPDATED brain--v0.9.0 -> brain--v0.10.1"
 assert_eq "newer tag: pin is the annotated tag's commit, numerically newest" "$V0101  # brain--v0.10.1" "$(remote_pin)"
