@@ -270,8 +270,18 @@ function isExternalImport(n, f) {
     // without a checkout there is no way to tell `Dockerfile` from a package, so
     // nothing is skipped (sync-graph always passes --repo-root)
     !!repoRootAbs &&
-    !statSync(join(repoRootAbs, relToRepo(f)), { throwIfNoEntry: false })?.isFile()
+    !isRepoFileOrUnknown(f)
   );
+}
+
+// A stat that errors (NUL in the path, EACCES) cannot prove "not a file", so the
+// node is audited rather than skipped — and the audit never crashes before a verdict.
+function isRepoFileOrUnknown(f) {
+  try {
+    return !!statSync(join(repoRootAbs, relToRepo(f)), { throwIfNoEntry: false })?.isFile();
+  } catch {
+    return true;
+  }
 }
 
 // Graph paths may be repo-relative or absolute; both must reduce to the same

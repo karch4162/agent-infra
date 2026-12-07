@@ -389,6 +389,14 @@ for p in ../tests/escape ./tests/local /abs/tests/x; do
   assert_eq "external-import/path-not-package:$p" "OUT-OF-SCOPE" "$(audit_verdict)" "output: [$(audit_all)]"
 done
 
+# A path stat cannot handle (NUL byte) is audited, and the audit still emits a verdict.
+printf '{"nodes":[%s,%s,{"id":"nul","label":"tests/a\\u0000b","source_file":"tests/a\\u0000b"}],"links":[]}\n' \
+  "$(file_node src_index src/index.ts)" "$(file_node services_index services/index.ts)" >"$TMPROOT/c2-nul.json"
+status="$(run_audit --graph "$(to_native "$TMPROOT/c2-nul.json")" \
+  --repo-root "$(to_native "$REPO_A")" --name demo)"
+assert_eq "external-import/stat-error-exit-1" "1" "$status" "output: [$(audit_all)]"
+assert_eq "external-import/stat-error-still-audited" "OUT-OF-SCOPE" "$(audit_verdict)" "output: [$(audit_all)]"
+
 # Direction (b): an external specifier shaped like a top-level dir must not make
 # that dir look present. `services/` has no real node here, so it is missing.
 printf '{"nodes":[%s,%s],"links":[]}\n' \
