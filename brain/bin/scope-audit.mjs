@@ -264,6 +264,9 @@ function isExternalImport(n, f) {
     !n.source_location &&
     f === String(n.label ?? '').replace(/\\/g, '/').trim() &&
     !/\.[A-Za-z0-9]+$/.test(f.split('/').pop()) &&
+    // a package specifier is never relative or absolute: those are paths, audited
+    // as files, and never statted outside the repo root
+    !/^(\/|[A-Za-z]:)|(^|\/)\.\.?(\/|$)/.test(f) &&
     !(repoRootAbs && statSync(join(repoRootAbs, relToRepo(f)), { throwIfNoEntry: false })?.isFile())
   );
 }

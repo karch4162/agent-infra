@@ -375,6 +375,17 @@ status="$(run_audit --graph "$(to_native "$TMPROOT/c2-dockerfile.json")" \
 assert_eq "external-import/extensionless-repo-file-still-refused" "OUT-OF-SCOPE" "$(audit_verdict)" "output: [$(audit_all)]"
 assert_contains "external-import/names-dockerfile" "Dockerfile" "$(audit_all)"
 
+# A relative or absolute path in that shape is a path, not a package: audited,
+# never skipped (and never statted outside --repo-root).
+for p in ../tests/escape ./tests/local /abs/tests/x; do
+  printf '{"nodes":[%s,%s,%s],"links":[]}\n' \
+    "$(file_node src_index src/index.ts)" "$(file_node services_index services/index.ts)" \
+    "$(ext_node rel "$p")" >"$TMPROOT/c2-rel.json"
+  run_audit --graph "$(to_native "$TMPROOT/c2-rel.json")" \
+    --repo-root "$(to_native "$REPO_A")" --name demo >/dev/null
+  assert_eq "external-import/path-not-package:$p" "OUT-OF-SCOPE" "$(audit_verdict)" "output: [$(audit_all)]"
+done
+
 # Direction (b): an external specifier shaped like a top-level dir must not make
 # that dir look present. `services/` has no real node here, so it is missing.
 printf '{"nodes":[%s,%s],"links":[]}\n' \
