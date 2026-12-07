@@ -79,7 +79,7 @@
 // it actively tells you to stop looking. "OK" here means both directions ran.
 // Omitting --repo-root therefore yields SKIPPED, not OK — direction (b) did not run.
 
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { carveMatcher } from './lib/graphifyignore.mjs';
 
@@ -256,13 +256,15 @@ function nodeFile(n) {
 // differs from the path (INNOV-488). It names no repo file, so neither direction
 // counts it. A file in this shape must never escape, so anything with a file
 // extension is still audited (a dotted package like `chart.js` stays counted, as
-// before), and so is any path that exists in the checkout (`Dockerfile`).
+// before), and so is any path that is a file in the checkout (`Dockerfile`). A
+// directory there does not count: `services/client/` existing must not let the
+// import `services/client` mark `services` present.
 function isExternalImport(n, f) {
   return (
     !n.source_location &&
     f === String(n.label ?? '').replace(/\\/g, '/').trim() &&
     !/\.[A-Za-z0-9]+$/.test(f.split('/').pop()) &&
-    !(repoRootAbs && existsSync(join(repoRootAbs, relToRepo(f))))
+    !(repoRootAbs && statSync(join(repoRootAbs, relToRepo(f)), { throwIfNoEntry: false })?.isFile())
   );
 }
 

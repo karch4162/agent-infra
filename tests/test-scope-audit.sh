@@ -384,6 +384,14 @@ status="$(run_audit --graph "$(to_native "$TMPROOT/c2-mask.json")" \
 assert_eq "external-import/does-not-mask-missing-root" "MISSING-ROOTS" "$(audit_verdict)" "output: [$(audit_all)]"
 assert_contains "external-import/names-masked-root" "services/" "$(audit_all)"
 
+# Same, with a DIRECTORY at that path in the checkout: only a file there makes the
+# node a repo file, so services/ must still read missing.
+REPO_DIR="$TMPROOT/repoDir"
+make_repo "$REPO_DIR" src services/client
+status="$(run_audit --graph "$(to_native "$TMPROOT/c2-mask.json")" \
+  --repo-root "$(to_native "$REPO_DIR")" --name demo)"
+assert_eq "external-import/dir-collision-does-not-mask" "MISSING-ROOTS" "$(audit_verdict)" "output: [$(audit_all)]"
+
 echo "--- D. direction (b): source-bearing dirs with ZERO nodes ---"
 # INNOV-268's core claim: this is the finding a human cannot spot unaided.
 
