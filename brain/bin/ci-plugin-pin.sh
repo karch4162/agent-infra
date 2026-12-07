@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# ci-plugin-pin.sh: keep one rolling PR that moves a vault's CI plugin pin to the
+# newest brain release (INNOV-470). Run by templates/github/workflows/brain-plugin-pin.yml.
+#
+# The pin is .github/brain-plugin-ref: one 40-hex release commit SHA, optionally
+# followed by "# brain--vX.Y.Z". It lives outside .github/workflows/ because the
+# Actions token cannot write there, and outside .brain/ because the vault gitignores
+# that as machine-local state. brain-mirrors.yml holds a source-repo credential and
+# merges its own PRs, so the pin stays an exact commit and every move is a PR a
+# human merges. This script never merges anything.
+#
+#   ci-plugin-pin.sh --vault <checkout> [--dry-run]
+#
+# Env: PLUGIN_REPO (owner/name, default karch4162/agent-infra), BASE (PR base,
+# default the checkout's branch), PIN_PUSH_AUTH (an http extraheader value applied
+# to the one push only; unset = git's own auth), BRAIN_GH (gh command, default gh).
+#
+# Prints one PLUGIN-PIN: line. CURRENT (pin is the newest release), PENDING (the
+# open PR already pins it), UPDATED (branch pushed, PR opened or edited; with
+# --dry-run, nothing pushed), REFUSED (exit 1: malformed pin, lookup or push failed).
+set -uo pipefail
+
+PIN_FILE=.github/brain-plugin-ref
+BRANCH=brain-ci/plugin-pin
+REPO=${PLUGIN_REPO:-karch4162/agent-infra}
+GH=${BRAIN_GH:-gh}
+vault="" dry=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --vault) vault=${2:-}; shift 2 ;;
+    --dry-run) dry=1; shift ;;
+    *) echo "usage: ci-plugin-pin.sh --vault <checkout> [--dry-run]" >&2; exit 2 ;;
+  esac
+done
+[ -n "$vault" ] || { echo "usage: ci-plugin-pin.sh --vault <checkout> [--dry-run]" >&2; exit 2; }
+refuse() { echo "PLUGIN-PIN: REFUSED - $*"; exit 1; }
+is_sha() { [[ "$1" =~ ^[0-9a-f]{40}$ ]]; }
+
+# Same rule as the workflows' pin step: strip CR and # comments, exactly one 40-hex line.
+[ -f "$vault/$PIN_FILE" ] || refuse "no $PIN_FILE in the vault"
+cur=$(tr -d '\r' < "$vault/$PIN_FILE" | sed 's/#.*//' | tr -d ' \t' | grep -v '^$')
+is_sha "$cur" || refuse "$PIN_FILE must hold one 40-hex brain release commit SHA"
+
+url="https://github.com/$REPO.git"
+refs=$(git ls-remote --tags "$url" 'refs/tags/brain--v*') || refuse "could not list tags on $REPO"
+# "<maj> <min> <patch> <commit> <tag>", oldest first. Release tags only; an annotated
+# tag's peeled ^{} line names its commit and wins over the tag object.
+tags=$(printf '%s\n' "$refs" | tr -d '\r' | awk -F'\t' '
+  { ref = $2; peeled = sub(/\^\{\}$/, "", ref); tag = ref; sub(/^refs\/tags\//, "", tag)
+    if (tag !~ /^brain--v[0-9]+\.[0-9]+\.[0-9]+$/) next
+    if (peeled || !(tag in sha)) sha[tag] = $1 }
+  END { for (t in sha) { v = t; sub(/^brain--v/, "", v); split(v, p, "."); print p[1], p[2], p[3], sha[t], t } }' |
+  sort -k1,1n -k2,2n -k3,3n)
+[ -n "$tags" ] || refuse "no brain--vX.Y.Z tag on $REPO"
+new_sha=$(printf '%s\n' "$tags" | tail -n 1 | cut -d' ' -f4)
+new_tag=$(printf '%s\n' "$tags" | tail -n 1 | cut -d' ' -f5)
+is_sha "$new_sha" || refuse "$new_tag resolved to '$new_sha', not a commit SHA"
+
+if [ "$cur" = "$new_sha" ]; then echo "PLUGIN-PIN: CURRENT $new_tag ($cur)"; exit 0; fi
+# The old version: the release tag at the pinned commit, else the pin file's comment.
+old_tag=$(printf '%s\n' "$tags" | awk -v s="$cur" '$4 == s { t = $5 } END { print t }')
+[ -n "$old_tag" ] || old_tag=$(tr -d '\r' < "$vault/$PIN_FILE" | grep -o 'brain--v[0-9][0-9.]*[0-9]' | head -n 1)
+[ -n "$old_tag" ] || old_tag="an untagged commit"
+title="chore(brain): pin the CI plugin to $new_tag"
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+{
+  echo "Moves this vault's CI plugin pin (\`$PIN_FILE\`) from $old_tag to $new_tag."
+  echo
+  echo "- from: \`$cur\` ($old_tag)"
+  echo "- to: \`$new_sha\` ($new_tag)"
+  # Releases after the pinned one, up to the new one.
+  between=$(printf '%s\n' "$tags" | awk -v s="$cur" 'seen { printf "%s%s", sep, $5; sep = ", " } $4 == s { seen = 1 }')
+  [ -n "$between" ] && echo "- releases in this move: $between"
+  echo
+  echo "Opened by the brain plugin pin workflow, which never merges: brain-mirrors.yml runs"
+  echo "this commit with the vault's source-repo credential, so review what changed under"
+  echo "brain/ and merge by hand. A later release updates this PR in place."
+  echo
+  echo "## brain/ commits ($old_tag..$new_tag)"
+  echo
+  if git clone -q --bare --filter=blob:none "$url" "$work/plugin.git" 2>/dev/null &&
+     log=$(git -C "$work/plugin.git" log --format='- %s' "$cur..$new_sha" -- brain/ 2>/dev/null); then
+    n=$(printf '%s\n' "$log" | grep -c . || true)
+    printf '%s\n' "$log" | head -n 200
+    [ "$n" -gt 200 ] && echo "- ... and $((n - 200)) more"
+    [ "$n" -eq 0 ] && echo "(no commits under brain/)"
+  else
+    echo "(commit list unavailable: could not read $cur..$new_sha from $REPO)"
+  fi
+} > "$work/body.md"
+
+if [ "$dry" = 1 ]; then
+  echo "PLUGIN-PIN: UPDATED $old_tag -> $new_tag (dry run: no branch pushed, no PR)"
+  cat "$work/body.md"
+  exit 0
+fi
+
+# Look before writing: a failed lookup must not push, and an open PR already at this
+# release is left alone (no daily force-push of identical content).
+open=$("$GH" pr list --head "$BRANCH" --state open --json url,title --jq '.[] | .url + "\t" + .title') ||
+  refuse "could not list open PRs for $BRANCH"
+pr_url=$(printf '%s\n' "$open" | head -n 1 | cut -f1)
+if [ -n "$pr_url" ] && [ "$(printf '%s\n' "$open" | head -n 1 | cut -f2-)" = "$title" ]; then
+  echo "PLUGIN-PIN: PENDING $new_tag - $pr_url"; exit 0
+fi
+
+base=${BASE:-$(git -C "$vault" rev-parse --abbrev-ref HEAD)}
+# The branch is rebuilt from the base each run, so the PR is always one commit.
+git -C "$vault" switch -q -C "$BRANCH" || refuse "could not create $BRANCH"
+printf '%s  # %s\n' "$new_sha" "$new_tag" > "$vault/$PIN_FILE"
+git -C "$vault" add -- "$PIN_FILE" && git -C "$vault" commit -q -m "$title" || refuse "could not commit $PIN_FILE"
+if [ -n "${PIN_PUSH_AUTH:-}" ]; then
+  GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" GIT_CONFIG_VALUE_0="$PIN_PUSH_AUTH" \
+    git -C "$vault" push -q --force origin "HEAD:refs/heads/$BRANCH" || refuse "push of $BRANCH failed"
+else
+  git -C "$vault" push -q --force origin "HEAD:refs/heads/$BRANCH" || refuse "push of $BRANCH failed"
+fi
+if [ -n "$pr_url" ]; then
+  "$GH" pr edit "$pr_url" --title "$title" --body-file "$work/body.md" >/dev/null || refuse "pushed $BRANCH but could not edit $pr_url"
+else
+  pr_url=$("$GH" pr create --base "$base" --head "$BRANCH" --title "$title" --body-file "$work/body.md") ||
+    refuse "pushed $BRANCH but could not open its PR"
+fi
+echo "PLUGIN-PIN: UPDATED $old_tag -> $new_tag - $pr_url"

@@ -1,0 +1,4 @@
+# The brain release this vault's CI runs (INNOV-470). Copy to <vault>/.github/brain-plugin-ref
+# and replace the line below with: git rev-parse brain--vX.Y.Z^{commit}   # brain--vX.Y.Z
+# One 40-hex commit SHA, never a tag or branch. brain-plugin-pin.yml proposes each bump as a PR.
+FILL-IN-brain-release-commit-sha
