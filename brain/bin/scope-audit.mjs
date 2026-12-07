@@ -250,6 +250,15 @@ function nodeFile(n) {
   return String(raw).replace(/\\/g, '/').split('#')[0].trim();
 }
 
+// An imported package (`@playwright/test`, `sonner`) becomes a node whose
+// source_file is the specifier itself: it equals the label and has no
+// source_location. Real file nodes carry a source_location or a label that
+// differs from the path (INNOV-488). It names no repo file, so neither direction
+// counts it.
+function isExternalImport(n, f) {
+  return !n.source_location && f === String(n.label ?? '').replace(/\\/g, '/').trim();
+}
+
 // Graph paths may be repo-relative or absolute; both must reduce to the same
 // repo-relative form or direction (b)'s per-directory counting is meaningless.
 function relToRepo(f) {
@@ -268,7 +277,7 @@ let badNodes = 0;
 
 for (const n of nodes) {
   const raw = nodeFile(n);
-  if (!raw) continue;
+  if (!raw || isExternalImport(n, raw)) continue;
   const f = relToRepo(raw);
   files.add(f);
   prefixes.add(f.split('/').slice(0, 2).join('/'));
