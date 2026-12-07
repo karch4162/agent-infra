@@ -37,8 +37,18 @@ refuse() { echo "PLUGIN-PIN: REFUSED - $*"; exit 1; }
 is_sha() { [[ "$1" =~ ^[0-9a-f]{40}$ ]]; }
 
 # Same rule as the workflows' pin step: strip CR and # comments, exactly one 40-hex line.
+read_pin() { tr -d '\r' | sed 's/#.*//' | tr -d ' \t' | grep -v '^$'; }
+# Git against the vault's origin; PIN_PUSH_AUTH (if set) applies to these calls only.
+origin_git() {
+  if [ -n "${PIN_PUSH_AUTH:-}" ]; then
+    GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" GIT_CONFIG_VALUE_0="$PIN_PUSH_AUTH" \
+      git -C "$vault" "$@"
+  else
+    git -C "$vault" "$@"
+  fi
+}
 [ -f "$vault/$PIN_FILE" ] || refuse "no $PIN_FILE in the vault"
-cur=$(tr -d '\r' < "$vault/$PIN_FILE" | sed 's/#.*//' | tr -d ' \t' | grep -v '^$')
+cur=$(read_pin < "$vault/$PIN_FILE")
 is_sha "$cur" || refuse "$PIN_FILE must hold one 40-hex brain release commit SHA"
 
 url="https://github.com/$REPO.git"
@@ -97,8 +107,9 @@ if [ "$dry" = 1 ]; then
   exit 0
 fi
 
-# Look before writing: a failed lookup must not push, and an open PR already at this
-# release is left alone (no daily force-push of identical content).
+# Look before writing: a failed lookup must not push, and an open PR whose branch
+# already pins this release is left alone (no daily force-push of identical content).
+# That is decided by the branch's pin file, never by the PR's title.
 # --head matches the branch name in ANY repo, so a fork PR from a branch called
 # brain-ci/plugin-pin is listed too; only this repo's own branch is ours.
 open=$("$GH" pr list --head "$BRANCH" --state open --json url,title,isCrossRepository \
@@ -106,7 +117,8 @@ open=$("$GH" pr list --head "$BRANCH" --state open --json url,title,isCrossRepos
   refuse "could not list open PRs for $BRANCH"
 own=$(printf '%s\n' "$open" | awk -F'\t' '$2 == "false" { print; exit }')
 pr_url=$(printf '%s\n' "$own" | cut -f1)
-if [ -n "$pr_url" ] && [ "$(printf '%s\n' "$own" | cut -f3-)" = "$title" ]; then
+if [ -n "$pr_url" ] && origin_git fetch -q origin "refs/heads/$BRANCH" 2>/dev/null &&
+   [ "$(git -C "$vault" show "FETCH_HEAD:$PIN_FILE" 2>/dev/null | read_pin)" = "$new_sha" ]; then
   echo "PLUGIN-PIN: PENDING $new_tag - $pr_url"; exit 0
 fi
 
@@ -115,12 +127,7 @@ base=${BASE:-$(git -C "$vault" rev-parse --abbrev-ref HEAD)}
 git -C "$vault" switch -q -C "$BRANCH" || refuse "could not create $BRANCH"
 printf '%s  # %s\n' "$new_sha" "$new_tag" > "$vault/$PIN_FILE"
 git -C "$vault" add -- "$PIN_FILE" && git -C "$vault" commit -q -m "$title" || refuse "could not commit $PIN_FILE"
-if [ -n "${PIN_PUSH_AUTH:-}" ]; then
-  GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" GIT_CONFIG_VALUE_0="$PIN_PUSH_AUTH" \
-    git -C "$vault" push -q --force origin "HEAD:refs/heads/$BRANCH" || refuse "push of $BRANCH failed"
-else
-  git -C "$vault" push -q --force origin "HEAD:refs/heads/$BRANCH" || refuse "push of $BRANCH failed"
-fi
+origin_git push -q --force origin "HEAD:refs/heads/$BRANCH" || refuse "push of $BRANCH failed"
 if [ -n "$pr_url" ]; then
   "$GH" pr edit "$pr_url" --title "$title" --body-file "$work/body.md" >/dev/null || refuse "pushed $BRANCH but could not edit $pr_url"
 else

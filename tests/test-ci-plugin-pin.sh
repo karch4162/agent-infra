@@ -267,6 +267,19 @@ assert_eq "open PR at newest: branch not re-pushed" "$before" "$(git -C "$T/vaul
 assert_eq "open PR at newest: no second PR" "1" "$(gh_count create)"
 reset_vault
 
+# --- 4b. an open PR whose branch no longer pins the newest release is repaired ------
+# PENDING is decided by the branch's pin file, never by the PR's (unchanged) title.
+git -C "$V" switch -q -C stale
+printf '%s  # brain--v0.10.1\n' "$V090" > "$V/.github/brain-plugin-ref"
+git -C "$V" commit -qam stale && git -C "$V" push -q --force origin HEAD:refs/heads/brain-ci/plugin-pin
+reset_vault
+out=$(pin); rc=$?
+assert_eq "stale branch: exit 0" "0" "$rc"
+assert_contains "stale branch: UPDATED, not PENDING" "$out" "PLUGIN-PIN: UPDATED"
+assert_eq "stale branch: pin restored" "$V0101  # brain--v0.10.1" "$(remote_pin)"
+assert_eq "stale branch: the open PR was edited, no second PR" "1 1" "$(gh_count edit) $(gh_count create)"
+reset_vault
+
 # --- 5. a newer release while the PR is open: updated in place, never a second PR --
 commit brain 4 "brain: second fix"
 git -C "$P" tag brain--v0.10.2; V0102=$(git -C "$P" rev-parse HEAD)
@@ -277,7 +290,7 @@ assert_eq "rolling update: exit 0" "0" "$rc"
 assert_contains "rolling update: UPDATED to the newest" "$out" "-> brain--v0.10.2"
 assert_eq "rolling update: branch pin moved" "$V0102  # brain--v0.10.2" "$(remote_pin)"
 assert_eq "rolling update: still one PR created" "1" "$(gh_count create)"
-assert_eq "rolling update: the open PR was edited" "1" "$(gh_count edit)"
+assert_eq "rolling update: the open PR was edited" "2" "$(gh_count edit)"
 assert_contains "rolling update: edit targets the open PR" "$(grep '^pr edit' "$T/gh/log")" "pr edit https://github.com/o/v/pull/1"
 assert_contains "rolling update: body spans from the vault's pin" "$(cat "$T/gh/body")" "brain--v0.9.0"
 assert_contains "rolling update: body names the new release" "$(cat "$T/gh/body")" "brain: second fix"
