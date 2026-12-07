@@ -267,7 +267,10 @@ function isExternalImport(n, f) {
     // a package specifier is never relative or absolute: those are paths, audited
     // as files, and never statted outside the repo root
     !/^(\/|[A-Za-z]:)|(^|\/)\.\.?(\/|$)/.test(f) &&
-    !(repoRootAbs && statSync(join(repoRootAbs, relToRepo(f)), { throwIfNoEntry: false })?.isFile())
+    // without a checkout there is no way to tell `Dockerfile` from a package, so
+    // nothing is skipped (sync-graph always passes --repo-root)
+    !!repoRootAbs &&
+    !statSync(join(repoRootAbs, relToRepo(f)), { throwIfNoEntry: false })?.isFile()
   );
 }
 

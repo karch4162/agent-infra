@@ -374,6 +374,9 @@ status="$(run_audit --graph "$(to_native "$TMPROOT/c2-dockerfile.json")" \
   --repo-root "$(to_native "$REPO_DF")" --name demo)"
 assert_eq "external-import/extensionless-repo-file-still-refused" "OUT-OF-SCOPE" "$(audit_verdict)" "output: [$(audit_all)]"
 assert_contains "external-import/names-dockerfile" "Dockerfile" "$(audit_all)"
+# Without --repo-root there is no checkout to tell them apart, so nothing is skipped.
+run_audit --graph "$(to_native "$TMPROOT/c2-dockerfile.json")" --name demo >/dev/null
+assert_eq "external-import/no-repo-root-skips-nothing" "OUT-OF-SCOPE" "$(audit_verdict)" "output: [$(audit_all)]"
 
 # A relative or absolute path in that shape is a path, not a package: audited,
 # never skipped (and never statted outside --repo-root).
