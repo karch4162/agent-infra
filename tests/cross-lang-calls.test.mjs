@@ -52,6 +52,10 @@ class Sub : Base() {
 fun Sub.helper() {
     findViewById<View>(9)
 }
+@JvmOverloads
+fun Sub.annotated(x: Int = 0) {
+    findViewById<View>(x)
+}
 `,
   [`${P}/Anon.kt`]: `package com.ex
 class Holder {
@@ -105,6 +109,11 @@ class Shadow(private val setState: (Int) -> Unit) {
 class SubShadow(val findViewById: (Int) -> Unit) : Base() {
     fun a() { findViewById(1) }
 }
+`,
+  // An extension elsewhere in the file does not give a plain top-level function a receiver.
+  [`${P}/TopLevel.kt`]: `package com.ex
+fun Base.ext() {}
+fun top(b: Base) { findViewById(1) }
 `,
   [`${P}/Lambda.kt`]: `package com.ex
 class Lambda(private val onlineMode: () -> Boolean) {
@@ -166,6 +175,7 @@ function graph() {
     n('sub', 'Sub', `${P}/Sub.kt`, 2, cls),
     n('sub_a', '.a()', `${P}/Sub.kt`, 3, fn),
     n('subext_helper', 'helper()', `${P}/SubExt.kt`, 2, fn),
+    n('subext_annotated', 'annotated()', `${P}/SubExt.kt`, 5, fn),
     n('holder', 'Holder', `${P}/Anon.kt`, 2, cls),
     n('holder_object_base_l3', 'Base', `${P}/Anon.kt`, 3, cls),
     n('imports_a', '.a()', `${P}/Imports.kt`, 4, fn),
@@ -176,6 +186,7 @@ function graph() {
     n('shadow_a', '.a()', `${P}/Shadow.kt`, 3, fn),
     n('subshadow', 'SubShadow', `${P}/SubShadow.kt`, 2, cls),
     n('subshadow_a', '.a()', `${P}/SubShadow.kt`, 3, fn),
+    n('toplevel_top', 'top()', `${P}/TopLevel.kt`, 3, fn),
     n('otherimport_a', '.a()', `${P}/OtherImport.kt`, 4, fn),
     n('jstatic_a', '.a()', `${P}/JStatic.java`, 4, fn),
     n('ctors_a', '.a()', `${P}/Ctors.kt`, 4, fn),
@@ -216,12 +227,14 @@ function graph() {
     'keep:subclass': inf('sub_a', 'base_fvb', `${P}/Sub.kt`, 3),
     'keep:inherited-delegate': inf('sub_a', 'base_dg', `${P}/Sub.kt`, 4),
     'keep:extension-of-subclass': inf('subext_helper', 'base_fvb', `${P}/SubExt.kt`, 3),
+    'keep:annotated-extension': inf('subext_annotated', 'base_fvb', `${P}/SubExt.kt`, 7),
     'keep:anonymous-object-caller': inf('holder', 'base_fvb', `${P}/Anon.kt`, 4),
     'keep:kotlin-import': inf('imports_a', 'base_om', `${P}/Imports.kt`, 4),
     'drop:constructor-property-lambda': inf('lambda_a', 'base_om', `${P}/Lambda.kt`, 3),
     'keep:subclass-via-qualified-stub': inf('stubsub_a', 'kbase_kbase', `${P}/StubSub.java`, 3),
     'drop:function-typed-property-inside-with': inf('shadow_a', 'base_ss', `${P}/Shadow.kt`, 3),
     'keep:inherited-member-beats-property': inf('subshadow_a', 'base_fvb', `${P}/SubShadow.kt`, 3),
+    'drop:top-level-function-beside-an-extension': inf('toplevel_top', 'base_fvb', `${P}/TopLevel.kt`, 3),
     'drop:import-of-another-class': inf('otherimport_a', 'base_om', `${P}/OtherImport.kt`, 4),
     'keep:java-static-import-of-owner': inf('jstatic_a', 'kbase_kbase', `${P}/JStatic.java`, 4),
     'drop:constructor-of-another-imported-class': inf('ctors_a', 'base', `${P}/Ctors.kt`, 4),
@@ -326,7 +339,7 @@ test('CLI: reads the build commit (not a dirty tree), writes only removals, then
     writeFileSync(join(build, P, 'Dialog.kt'), SRC[`${P}/Dialog.kt`].replace('fun a() { findViewById', 'fun a() { x.findViewById'));
     const before = readFileSync(gp, 'utf8');
     const dry = run(build, '--dry-run');
-    assert.match(dry.stdout, /^CROSS-LANG-CALLS: OK - dropped 11 of 30 inferred Java\/Kotlin call link\(s\) \(anonymous 1, private 1, receiver 8, import 1\) \(dry run\)/);
+    assert.match(dry.stdout, /^CROSS-LANG-CALLS: OK - dropped 12 of 32 inferred Java\/Kotlin call link\(s\) \(anonymous 1, private 1, receiver 9, import 1\) \(dry run\)/);
     assert.equal(readFileSync(gp, 'utf8'), before, 'dry run wrote');
     const r = run(build);
     assert.equal(r.status, 0, r.stdout + r.stderr);
@@ -338,7 +351,7 @@ test('CLI: reads the build commit (not a dirty tree), writes only removals, then
     for (const line of after.split('\n')) { while (i < old.length && old[i] !== line) i++; assert.ok(i < old.length, `added line: ${line}`); i++; }
     assert.match(after, /"confidence_score": 1\.0/, 'floats keep their Python form');
     const again = run(build);
-    assert.match(again.stdout, /^CROSS-LANG-CALLS: OK - dropped 0 of 19 .*\(unchanged\)$/m);
+    assert.match(again.stdout, /^CROSS-LANG-CALLS: OK - dropped 0 of 20 .*\(unchanged\)$/m);
     assert.equal(readFileSync(gp, 'utf8'), after);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

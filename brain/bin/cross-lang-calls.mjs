@@ -167,6 +167,26 @@ export function prune(graph, readBlob) {
     receiverNames.set(rel, names);
     return names;
   };
+  // A top-level Kotlin function has no class around it: its only implicit receiver
+  // is its own extension receiver (`fun Tab.x()`), not every class in the file.
+  const callerReceivers = (e, src, f) => {
+    const s = byId.get(e.source);
+    if (extOf(src) !== 'kt' || !s || s._callable_class || owner.has(s.id) || String(s.label).startsWith('.')) return receiversOf(src, f);
+    const names = new Set();
+    // graphify points at the declaration's first line, often an annotation
+    // (`@Composable`, `@JvmOverloads`): read on to the `fun` line itself.
+    let decl = '';
+    for (let l = lineNo(s.source_location), end = l + 15; l && l <= end && !decl; l++) {
+      const t = lineText(f, l);
+      if (/\bfun\b/.test(t)) decl = t;
+    }
+    const m = /\bfun\s+(?:<[^>]*>\s*)?(?:[\w.]+\.)?([A-Z]\w*)(?:<[^>]*>)?\??\.\s*\w+/.exec(decl);
+    if (m) {
+      names.add(m[1].toLowerCase());
+      for (const id of classesByName.get(m[1].toLowerCase()) || []) for (const x of namesUp(id)) names.add(x);
+    }
+    return names;
+  };
 
   const drop = new Set();
   for (const e of cands) {
@@ -188,7 +208,7 @@ export function prune(graph, readBlob) {
     const src = String(e.source_file || (byId.get(e.source) || {}).source_file || '');
     const f = blanked(src);
     if (!f) continue;
-    if (unrelatedSelfCall(f, lineNo(e.source_location), name, extOf(src), nameOf(cls), receiversOf(src, f), classUp)) {
+    if (unrelatedSelfCall(f, lineNo(e.source_location), name, extOf(src), nameOf(cls), callerReceivers(e, src, f), classUp)) {
       drop.add(e); stats.receiver++;
     }
   }
