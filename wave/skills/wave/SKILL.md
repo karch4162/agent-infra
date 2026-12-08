@@ -79,6 +79,11 @@ A repo opts in with two committed files:
 
   An existing `config.env` is never touched. `brain.json` stays the source for tracker
   type and project; `config.env` for everything repo-specific.
+- **`.claude/wave/config.local.env`** (optional, never committed) — per-person
+  overrides in the same `KEY=VALUE` format (`WAVE_SELF`, `WAVE_BACKLOG_WATCH`,
+  `WAVE_DAILY_TICKET_CAP`, `WAVE_AUTO_MERGE`, ...). Read after `config.env` by `lib.sh`
+  and the autonomy loader, so its keys win; a worktree falls back to the main
+  checkout's copy. Wave adds it to `.git/info/exclude`, so it never shows as a diff.
 - **`.claude/wave/notes.md`** (optional) — project rules appended to the worker prompt
   verbatim: shared databases, dev-server ports, env files to copy, current CI state.
   This is the only place project knowledge goes. Keep it current: a stale line

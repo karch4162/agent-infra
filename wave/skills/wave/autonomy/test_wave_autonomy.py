@@ -1058,6 +1058,33 @@ class Config(unittest.TestCase):
             self.assertEqual(cfg.queue_status, "todo")
             self.assertEqual(cfg.clickup_list, "")  # no repo ids baked into the plugin
 
+    def test_config_local_env_overrides_config_env(self):
+        # INNOV-487: per-person keys live in a gitignored config.local.env next to
+        # config.env; local wins, a local-only key is read, and absence changes nothing.
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "config.env"
+            p.write_text("WAVE_DAILY_TICKET_CAP=3\nWAVE_STATE_DONE=Validate\n", encoding="utf-8")
+            with mock.patch.dict(os.environ, {}, clear=True):
+                self.assertEqual(load_autonomy_config(p).daily_ticket_cap, 3)   # absent: unchanged
+                (Path(td) / "config.local.env").write_text(
+                    "﻿WAVE_DAILY_TICKET_CAP=9\nWAVE_SELF=me\r\n", encoding="utf-8")
+                cfg = load_autonomy_config(p)
+            self.assertEqual(cfg.daily_ticket_cap, 9)          # override (BOM-prefixed first key)
+            self.assertEqual(cfg.self_names, ("me",))          # local-only key (CRLF)
+            self.assertEqual(cfg.state_done, "Validate")       # untouched committed key
+
+    def test_repo_cap_reads_config_local_env(self):
+        # wave_run.caps_for exports the repo cap as env to the tick, so the local
+        # value must be read there too or the committed one beats it every firing.
+        import wave_run
+        with tempfile.TemporaryDirectory() as td:
+            wave = Path(td) / ".claude" / "wave"
+            wave.mkdir(parents=True)
+            (wave / "config.env").write_text("WAVE_DAILY_TICKET_CAP=3\n", encoding="utf-8")
+            (wave / "config.local.env").write_text("WAVE_DAILY_TICKET_CAP=7\n", encoding="utf-8")
+            runner = wave_run.Control.__new__(wave_run.Control)
+            self.assertEqual(runner.repo_cap(Path(td), "WAVE_DAILY_TICKET_CAP", 1), 7)
+
     def test_defaults_off(self):
         with tempfile.TemporaryDirectory() as td:
             cfg = load_autonomy_config(Path(td) / "missing.env")

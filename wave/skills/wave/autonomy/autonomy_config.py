@@ -72,10 +72,19 @@ def wave_dir(repo: Path | None = None) -> Path:
 
 
 def load_config_env(path: Path | None = None) -> dict[str, str]:
-    """Load KEY=VALUE lines from <repo>/.claude/wave/config.env (no shell expansion)."""
-    out: dict[str, str] = {}
+    """Load KEY=VALUE lines from <repo>/.claude/wave/config.env (no shell expansion).
+    A gitignored config.local.env beside it is read after it, so its keys win
+    (INNOV-487): per-person settings without a permanent diff on the committed file."""
     if path is None:
         path = wave_dir() / "config.env"
+    out = _parse_env_file(path)
+    if path.name == "config.env":
+        out.update(_parse_env_file(path.with_name("config.local.env")))
+    return out
+
+
+def _parse_env_file(path: Path) -> dict[str, str]:
+    out: dict[str, str] = {}
     if not path.exists():
         return out
     for raw in path.read_text(encoding="utf-8-sig").splitlines():
