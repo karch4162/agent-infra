@@ -292,7 +292,11 @@ function inScopeLambda(f, at, related) {
     else if (c === '{') {
       if (depth > 0) { depth--; continue; }
       const ls = f.text.lastIndexOf('\n', i - 1) + 1;
-      const head = f.text.slice(ls, i);
+      let head = f.text.slice(ls, i);
+      if (!head.trim()) { // `with(x)` on the line above a lone `{`
+        const prev = f.text.slice(0, ls).trimEnd();
+        head = prev.slice(prev.lastIndexOf('\n') + 1);
+      }
       const typed = TYPED_SCOPE.exec(head);
       if (typed) { if (related(typed[1].toLowerCase())) return true; continue; }
       if (SCOPE_OPENER.test(head)) return true;
@@ -310,6 +314,7 @@ function blobReader(buildDir, sha, rels) {
   const pre = git(['rev-parse', '--show-prefix']);
   if (pre.status !== 0) return null;
   const prefix = pre.stdout.toString().trim();
+  if (/[\x00-\x1f\x7f]/.test(prefix)) return null; // newline-delimited batch input
   const dirty = git(['diff', '--name-only', '--relative', '-z', sha, '--', '.']);
   if (dirty.status !== 0) return null;
   const changed = new Set(dirty.stdout.toString('utf8').split('\0').filter(Boolean));

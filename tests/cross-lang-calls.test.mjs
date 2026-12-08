@@ -104,6 +104,8 @@ public class StubSub extends KBase {
 class Shadow(private val setState: (Int) -> Unit) {
     fun a() { with(x) { setState(1) } }
     fun b() { setState(2) }
+    fun c() { with(x)
+        { setState(3) } }
 }
 `,
   [`${P}/SubShadow.kt`]: `package com.ex
@@ -186,6 +188,7 @@ function graph() {
     n('com_ex_kbase', 'com.ex.KBase', '', 1, cls),
     n('shadow_a', '.a()', `${P}/Shadow.kt`, 3, fn),
     n('shadow_b', '.b()', `${P}/Shadow.kt`, 4, fn),
+    n('shadow_c', '.c()', `${P}/Shadow.kt`, 5, fn),
     n('subshadow', 'SubShadow', `${P}/SubShadow.kt`, 2, cls),
     n('subshadow_a', '.a()', `${P}/SubShadow.kt`, 3, fn),
     n('toplevel_top', 'top()', `${P}/TopLevel.kt`, 3, fn),
@@ -237,6 +240,7 @@ function graph() {
     // with()'s receiver resolves before the outer property: unknown, so kept
     'keep:function-typed-property-but-inside-with': inf('shadow_a', 'base_ss', `${P}/Shadow.kt`, 3),
     'drop:function-typed-property': inf('shadow_b', 'base_ss', `${P}/Shadow.kt`, 4),
+    'keep:with-on-the-line-above-its-brace': inf('shadow_c', 'base_ss', `${P}/Shadow.kt`, 6),
     'keep:inherited-member-beats-property': inf('subshadow_a', 'base_fvb', `${P}/SubShadow.kt`, 3),
     'drop:top-level-function-beside-an-extension': inf('toplevel_top', 'base_fvb', `${P}/TopLevel.kt`, 3),
     'drop:import-of-another-class': inf('otherimport_a', 'base_om', `${P}/OtherImport.kt`, 4),
@@ -346,7 +350,7 @@ test('CLI: reads the build commit, skips files dirty against it, writes only rem
     writeFileSync(join(build, P, 'Dialog.kt'), SRC[`${P}/Dialog.kt`].replace('fun a() { findViewById', 'fun a() { x.findViewById'));
     const before = readFileSync(gp, 'utf8');
     const dry = run(build, '--dry-run');
-    assert.match(dry.stdout, /^CROSS-LANG-CALLS: OK - dropped 9 of 34 inferred Java\/Kotlin call link\(s\) \(anonymous 1, private 1, receiver 6, import 1\) \(dry run\)/);
+    assert.match(dry.stdout, /^CROSS-LANG-CALLS: OK - dropped 9 of 35 inferred Java\/Kotlin call link\(s\) \(anonymous 1, private 1, receiver 6, import 1\) \(dry run\)/);
     assert.equal(readFileSync(gp, 'utf8'), before, 'dry run wrote');
     const r = run(build);
     assert.equal(r.status, 0, r.stdout + r.stderr);
@@ -358,7 +362,7 @@ test('CLI: reads the build commit, skips files dirty against it, writes only rem
     for (const line of after.split('\n')) { while (i < old.length && old[i] !== line) i++; assert.ok(i < old.length, `added line: ${line}`); i++; }
     assert.match(after, /"confidence_score": 1\.0/, 'floats keep their Python form');
     const again = run(build);
-    assert.match(again.stdout, /^CROSS-LANG-CALLS: OK - dropped 0 of 25 .*\(unchanged\)$/m);
+    assert.match(again.stdout, /^CROSS-LANG-CALLS: OK - dropped 0 of 26 .*\(unchanged\)$/m);
     assert.equal(readFileSync(gp, 'utf8'), after);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
