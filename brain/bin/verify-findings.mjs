@@ -9,7 +9,7 @@
 // so /brain:save commits it; verify's own PR commit never carries it.
 //
 // Usage (vault = --vault, else $BRAIN_ROOT, else $CLAUDE_PROJECT_DIR, else cwd):
-//   node verify-findings.mjs queue  <scan.json> [--max N] [--ttl-days D]
+//   node verify-findings.mjs queue  <scan.json> [--max N] [--ttl-days D] [--path P]...
 //   node verify-findings.mjs record <scan.json> <verdicts.jsonl> [--pr N]
 //
 // <scan.json> is `freshness.mjs --json` output.
@@ -21,6 +21,12 @@
 //   for a dead link, whose stored `targets` still matches the vault's; it
 //   carries `"carried": {verdict, subtype, reason, date, pr}` and is not counted
 //   against --max. A carried item needs no subagent.
+//   --path P (repeatable, INNOV-484) keeps only work items whose note is under
+//   folder P (`wiki/kds` and `wiki/kds/` both mean the folder; a `.md` P means that
+//   one note), before --max slices. Carried items are not filtered.
+//   Never trim <scan.json> to an area instead: record prunes every stored verdict
+//   whose item is missing from the scan it is given, so record always takes the
+//   full, unfiltered scan.
 //
 // record — merges this run's verdicts, one JSON object per line:
 //   {note, kind: "claim"|"dead-link", target?, verdict, replacement? (required
@@ -141,7 +147,7 @@ function main(argv) {
   const [mode, scanFile, verdictsFile] = pos;
   const die = (msg) => { process.stderr.write(`verify-findings: ${msg}\n`); process.exit(1); };
   if (!scanFile || (mode !== 'queue' && mode !== 'record') || (mode === 'record' && !verdictsFile))
-    die('usage: queue <scan.json> [--max N] [--ttl-days D] | record <scan.json> <verdicts.jsonl> [--pr N]');
+    die('usage: queue <scan.json> [--max N] [--ttl-days D] [--path P]... | record <scan.json> <verdicts.jsonl> [--pr N]');
 
   const queue = judgmentQueue(readJson(scanFile), vault);
 
@@ -151,13 +157,16 @@ function main(argv) {
     const now = Date.parse(today());
     const byKey = new Map(loadFindings(vault).map((r) => [keyOf(r), r]));
     const targets = targetsOf(vault);
+    const paths = argv.flatMap((a, i) => (a === '--path' && argv[i + 1] ? [argv[i + 1]] : []))
+      .map((p) => (p.endsWith('.md') || p.endsWith('/') ? p : `${p}/`));
+    const inPath = (note) => !paths.length || paths.some((p) => (p.endsWith('/') ? note.startsWith(p) : note === p));
     const work = [], carried = [];
     for (const item of queue) {
       const r = byKey.get(keyOf(item));
       const fresh = r && r.blob === blobOf(vault, item.note) && (now - Date.parse(r.date)) / 864e5 <= ttl &&
         (item.kind !== 'dead-link' || r.targets === targets);
       if (fresh) carried.push({ ...item, carried: { verdict: r.verdict, subtype: r.subtype, reason: r.reason, date: r.date, pr: r.pr } });
-      else work.push(item);
+      else if (inPath(item.note)) work.push(item);
     }
     for (const f of [...work.slice(0, max), ...carried]) console.log(JSON.stringify(f));
     return;

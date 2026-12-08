@@ -1,6 +1,6 @@
 ---
 name: verify
-description: "Work the judgment tier of the freshness queue with agents: re-check stale last_verified and low-confidence notes against their source: code, and repair dead [[wikilinks]] whose target exists under another name. One subagent per finding, one PR per batch. Never rewrites a fact, never invents an anchor, never raises confidence to high. Trigger: /brain:verify [--max N], or 'verify the stale notes' / 'work the freshness queue'."
+description: "Work the judgment tier of the freshness queue with agents: re-check stale last_verified and low-confidence notes against their source: code, and repair dead [[wikilinks]] whose target exists under another name. One subagent per finding, one PR per batch. Never rewrites a fact, never invents an anchor, never raises confidence to high. Trigger: /brain:verify [--max N] [--path P]..., or 'verify the stale notes' / 'work the freshness queue'."
 ---
 
 # /brain:verify — work the judgment tier of the freshness queue
@@ -23,7 +23,7 @@ Resolve the vault root as `$BRAIN_ROOT` (else the current project dir / cwd).
 
 ## What to do when invoked
 
-Arguments: `--max N` caps the findings worked this run (default **25**), so a first run on a vault with 100+ findings produces a PR a person can actually review. The rest stay in the queue for the next run.
+Arguments: `--max N` caps the findings worked this run (default **25**), so a first run on a vault with 100+ findings produces a PR a person can actually review. The rest stay in the queue for the next run. `--path P` (repeatable) narrows the work to notes under vault folder `P` (e.g. `--path wiki/kds/ --path wiki/pos-android/`); it is applied before `--max`.
 
 ### 0. Open a session record, before any file work
 
@@ -50,8 +50,11 @@ Keep only the three judgment kinds, as a queue. `verify-findings.mjs queue` is t
 
 ```bash
 MAX=25   # the --max argument, when given
-node "${CLAUDE_PLUGIN_ROOT}/bin/verify-findings.mjs" queue "$F" --max "$MAX"   # from the vault root, or with BRAIN_ROOT=<vault> set
+PATHS=()  # one `--path <P>` pair per --path argument, when given
+node "${CLAUDE_PLUGIN_ROOT}/bin/verify-findings.mjs" queue "$F" --max "$MAX" "${PATHS[@]}"   # from the vault root, or with BRAIN_ROOT=<vault> set
 ```
+
+`--path` narrows the **work** items only (`wiki/kds` and `wiki/kds/` both mean that folder; a `.md` path means that one note); carried items are listed unfiltered. **Never filter the scan itself** (`$F`) to an area, here or at step 5: `record` drops every stored verdict whose item is missing from the scan it is given, so a trimmed scan silently deletes the verdicts for every other area. `record` always takes the full, unfiltered scan (INNOV-484).
 
 No work items left → report "judgment queue empty" (with the carried count), close the session (step 7), stop.
 
@@ -127,7 +130,7 @@ The PR body carries one table in four parts. The **could-not-tell** part is the 
 
 Add the before/after judgment-queue counts, the carried-over items (one line each: note, stored verdict, date, PR), the blocked notes (open-PR overlap), and how many findings were left in the queue by `--max`.
 
-Then **record this run's verdicts**, one per judged item: every subagent verdict, plus each step-2 anchor could-not-tell (`{"note", "kind": "claim", "verdict": "cannot-tell", "subtype": "anchor-…", "reason"}`). Carried and blocked items are not judged this run, so they get no line. Write them as JSON lines to a temp file and pass the post-apply scan from step 5:
+Then **record this run's verdicts**, one per judged item: every subagent verdict, plus each step-2 anchor could-not-tell (`{"note", "kind": "claim", "verdict": "cannot-tell", "subtype": "anchor-…", "reason"}`). Carried and blocked items are not judged this run, so they get no line. Write them as JSON lines to a temp file and pass the post-apply scan from step 5, full and unfiltered (`--path` is a `queue` flag only; never filter the scan):
 
 ```bash
 node "${CLAUDE_PLUGIN_ROOT}/bin/verify-findings.mjs" record "$F" <verdicts.jsonl> --pr <n>   # omit --pr when no PR was opened

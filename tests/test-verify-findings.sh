@@ -173,6 +173,44 @@ for want in 'graphify/*/communities' 'members:' 'stub basename as `replacement`'
   check "skill/dead-link-brief-has:$want" "$([[ "$BRIEF" == *"$want"* ]]; echo $?)" "verify/SKILL.md dead-link brief must carry: $want"
 done
 
+# --- 7d. --path narrows work items only; record keeps the rest (INNOV-484) ---
+mkdir -p "$VAULT/wiki/kds" "$VAULT/wiki/kds-legacy" "$VAULT/wiki/pos"
+note kds/k1 1 2019-01-01 medium 'KDS claim one.'
+note kds/k2 0 2019-06-01 medium 'KDS claim two.'
+note kds-legacy/l1 0 2018-01-01 medium 'Not under wiki/kds/.'
+note pos/p1 1 2018-06-01 medium 'POS claim.'
+# under <prefix> → "work count under prefix|work count outside it"
+split() {
+  node -e 'const [f,p]=process.argv.slice(1);
+    const w=require("fs").readFileSync(f,"utf8").split("\n").filter(Boolean).map(JSON.parse).filter(x=>!x.carried);
+    const n=w.filter(x=>x.note.startsWith(p)).length; process.stdout.write(n+"|"+(w.length-n))' "$TMPROOT/q.txt" "$1" 2>/dev/null || echo ERR
+}
+scan; queue
+check "path/control-unfiltered-has-others" "$([[ "$(split wiki/kds/)" == 2\|* && "$(split wiki/kds/)" != '2|0' ]]; echo $?)" "q: [$(cat "$TMPROOT/q.txt")]"
+queue --path wiki/kds/
+check "path/only-prefix" "$([[ "$(split wiki/kds/)" == '2|0' ]]; echo $?)" "q: [$(cat "$TMPROOT/q.txt" "$TMPROOT/q.err")]"
+queue --path wiki/kds
+check "path/folder-boundary" "$([[ "$(split wiki/kds/)" == '2|0' ]]; echo $?)" "q: [$(cat "$TMPROOT/q.txt")]"
+queue --path wiki/kds/ --max 1
+check "path/max-after-filter" "$([[ "$(split wiki/kds/)" == '1|0' && "$(qcount work wiki/kds/k1.md)" == 1 ]]; echo $?)" "q: [$(cat "$TMPROOT/q.txt")]"
+queue --path wiki/kds/ --path wiki/pos
+check "path/repeatable" "$([[ "$(split wiki/kds/)" == '2|1' && "$(qcount work wiki/pos/p1.md)" == 1 ]]; echo $?)" "q: [$(cat "$TMPROOT/q.txt")]"
+check "path/carried-unfiltered" "$([[ "$(qcount carried wiki/b.md)" == 1 ]]; echo $?)" "q: [$(cat "$TMPROOT/q.txt")]"
+
+# A --path run records against the full scan: verdicts outside the prefix stay.
+printf '%s\n' '{"note":"wiki/pos/p1.md","kind":"claim","verdict":"cannot-tell","subtype":"anchor-unverifiable","reason":"pos repo not checked out"}' >"$TMPROOT/v.jsonl"
+record
+printf '%s\n' '{"note":"wiki/kds/k1.md","kind":"claim","verdict":"cannot-tell","subtype":"anchor-unverifiable","reason":"kds repo not checked out"}' >"$TMPROOT/v.jsonl"
+scan; queue --path wiki/kds/; record; rc=$?
+check "path/record-keeps-outside" "$([[ $rc -eq 0 && "$(field wiki/pos/p1.md 'r.verdict')" == cannot-tell && "$(field wiki/kds/k1.md 'r.verdict')" == cannot-tell ]]; echo $?)" "p1: [$(field wiki/pos/p1.md 'JSON.stringify(r)')] out: [$(cat "$TMPROOT/r.txt")]"
+# Why the skill forbids trimming the scan: a trimmed scan prunes p1's verdict.
+node -e 'const fs=require("fs"),f=process.argv[1];
+  fs.writeFileSync(f,JSON.stringify(JSON.parse(fs.readFileSync(f,"utf8")).filter(x=>(x.note||"").startsWith("wiki/kds/"))))' "$TMPROOT/scan.json"
+record
+check "path/trimmed-scan-prunes" "$([[ "$(field wiki/pos/p1.md 'r')" == MISSING ]]; echo $?)" "p1: [$(field wiki/pos/p1.md 'JSON.stringify(r)')]"
+SKILL1="$(tr -d '\r' <"$REPO_ROOT/brain/skills/verify/SKILL.md")"
+check "skill/documents-path" "$([[ "$SKILL1" == *'--path'* && "$SKILL1" == *'never filter'* ]]; echo $?)" "verify/SKILL.md must document --path and that record's scan is never filtered"
+
 # --- 8. the file is on the save path ------------------------------------------
 check "saveinclude/logs" "$(grep -qx 'logs/' "$REPO_ROOT/brain/templates/saveinclude"; echo $?)" "logs/ missing from brain/templates/saveinclude"
 
