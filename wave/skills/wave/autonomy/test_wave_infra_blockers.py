@@ -229,7 +229,7 @@ class StopSafePoint(unittest.TestCase):
         st = json.loads(status.read_text(encoding="utf-8-sig"))
         self.assertEqual((st["stopped"], st["step"], st["step_sha"]), (out["stop"], "test", out["sha"]))
         (self.control / "STOP").unlink()
-        self.step("review-fix")   # a later run's worker: the old record must not vouch for it
+        self.wsc.commit_step(str(self.wt), "review-fix", "ABC-7")   # a later, clean step: the old record must not vouch for it
         st = json.loads(status.read_text(encoding="utf-8-sig"))
         self.assertEqual((st.get("stopped"), st["step"]), (None, "review-fix"))
         (self.control / "STOP").write_text("", encoding="utf-8")   # a ticket key is one path component
