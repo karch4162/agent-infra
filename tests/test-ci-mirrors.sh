@@ -68,15 +68,16 @@ else
   fail "template: graphify must install via install-graphify.sh, never a direct graphifyy install"
 fi
 if printf '%s\n' "$wf" | grep -q "PYTHONHASHSEED: '0'"; then pass "template: PYTHONHASHSEED pinned to 0"; else fail "template: PYTHONHASHSEED must be '0'"; fi
-ref=$(printf '%s\n' "$wf" | sed -n 's/^ *PLUGIN_REF: *\([^ #]*\).*/\1/p')
 # A tag or branch can be moved under a job that holds a token and self-merges. The
-# template ships an unfillable placeholder plus a first step that refuses anything
-# but a 40-hex SHA, so an unadopted copy fails instead of running a movable ref.
-if [[ "$ref" =~ ^[0-9a-f]{40}$ || "$ref" == FILL-IN-brain-release-commit-sha ]] &&
-   printf '%s\n' "$wf" | grep -qF 'if ! [[ "$PLUGIN_REF" =~ ^[0-9a-f]{40}$ ]]; then'; then
-  pass "template: plugin checkout requires a commit SHA ($ref)"
+# pin lives in .github/brain-plugin-ref (INNOV-470) and a step refuses anything but
+# a 40-hex SHA, so an unadopted or malformed pin fails instead of running a movable
+# ref. test-ci-plugin-pin.sh runs that step against fixture pin files.
+if printf '%s\n' "$wf" | grep -qF '< .github/brain-plugin-ref' &&
+   printf '%s\n' "$wf" | grep -qF 'if ! [[ "$PLUGIN_REF" =~ ^[0-9a-f]{40}$ ]]; then' &&
+   printf '%s\n' "$wf" | grep -qF 'ref: ${{ env.PLUGIN_REF }}'; then
+  pass "template: plugin checkout requires a commit SHA from .github/brain-plugin-ref"
 else
-  fail "template: PLUGIN_REF must be a 40-hex SHA (or the FILL-IN placeholder) behind a SHA guard step" "[$ref]"
+  fail "template: the plugin checkout must use a PLUGIN_REF read from .github/brain-plugin-ref behind a SHA guard step"
 fi
 guard=$(printf '%s\n' "$wf" | awk '/name: Require an immutable plugin pin/{f=1} f&&/if ! \[\[/{print; exit}' | sed 's/^ *//')
 for probe in brain--v0.23.0 main 3d3c42e5; do

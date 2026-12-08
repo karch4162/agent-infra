@@ -1,0 +1,98 @@
+# brain-plugin-pin.yml: propose each new brain release as a PR that moves this
+# vault's CI plugin pin (INNOV-470).
+#
+# .github/brain-plugin-ref pins brain-mirrors.yml to one brain release commit. That
+# job holds a source-repo credential and merges its own mirror PRs, so the pin is
+# never a tag or a version range: a moved tag would run unreviewed with that
+# credential. This workflow does the bookkeeping instead. Daily, it finds the newest
+# brain--vX.Y.Z tag on the plugin repo and keeps ONE open PR on brain-ci/plugin-pin
+# that moves the pin there, with the releases and brain/ commit subjects in between.
+# A later release updates that PR in place. Nothing here merges: a human reviews and
+# merges the PR, and the mirror job's auto-merge gate refuses any path outside
+# graphify/, this one included.
+#
+# ADOPT: copy this file to <vault>/.github/workflows/brain-plugin-pin.yml next to
+# brain-mirrors.yml (see its ADOPT item 4). It needs no secret, only the vault
+# setting "Allow GitHub Actions to create and approve pull requests". It runs
+# bin/ci-plugin-pin.sh from the CURRENTLY pinned release, never from the new one,
+# so the pin must already be at a release that ships that script.
+name: brain plugin pin
+
+on:
+  schedule:
+    - cron: '41 7 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Print the PR that would be opened, push nothing
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: brain-plugin-pin
+  cancel-in-progress: false
+
+jobs:
+  pin:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    env:
+      PLUGIN_REPO: karch4162/agent-infra
+      PLUGIN_DIR: .brain-ci/plugin
+    steps:
+      # Always the default branch, whatever ref a dispatch names: the PR is built on it
+      # and its pin decides which plugin code runs below.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      # Same step as brain-mirrors.yml: the pinned release's code is what runs below.
+      - name: Require an immutable plugin pin
+        run: |
+          # The bot's branch carries an unmerged pin; nothing may run it before a human merges.
+          if [ "${GITHUB_REF_NAME:-}" = brain-ci/plugin-pin ]; then
+            echo "::error::refusing to run from brain-ci/plugin-pin: its pin is unreviewed until merged"
+            exit 1
+          fi
+          PLUGIN_REF=$(tr -d '\r' < .github/brain-plugin-ref | sed 's/#.*//' | tr -d ' \t' | grep -v '^$' || true)
+          if ! [[ "$PLUGIN_REF" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::.github/brain-plugin-ref must hold one 40-hex brain release commit SHA, not '$PLUGIN_REF'"
+            exit 1
+          fi
+          echo "PLUGIN_REF=$PLUGIN_REF" >> "$GITHUB_ENV"
+
+      - name: Check out the pinned brain plugin
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.PLUGIN_REPO }}
+          ref: ${{ env.PLUGIN_REF }}
+          path: ${{ env.PLUGIN_DIR }}
+          persist-credentials: false
+
+      - name: Open or update the pin PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.repository.default_branch }}
+          DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+        run: |
+          script="$PLUGIN_DIR/brain/bin/ci-plugin-pin.sh"
+          if [ ! -f "$script" ]; then
+            echo "::error::the pinned brain release has no bin/ci-plugin-pin.sh; bump .github/brain-plugin-ref by hand once"
+            exit 1
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          # The vault checkout kept no credential; the script applies this to its one push only.
+          PIN_PUSH_AUTH="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          export PIN_PUSH_AUTH
+          args=(--vault "$GITHUB_WORKSPACE")
+          [ "$DRY_RUN" = 1 ] && args+=(--dry-run)
+          bash "$script" "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
