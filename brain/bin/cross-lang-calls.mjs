@@ -222,13 +222,16 @@ export function prune(graph, readBlob) {
 
 // A constructor link to class `name` (package read from the target file) is wrong
 // when the caller explicitly imports a `name` from another package: a single-type
-// import shadows every other class of that name. A qualified `x.y.Name(` on the
-// call line keeps it, as does anything unreadable.
+// import shadows every other class of that name. Only an unqualified `Name(` on the
+// call line is judged: a qualified `x.y.Name(`, a line without the name (a
+// multi-line call, an odd location) and anything unreadable keep the link.
 function importsOtherClass(f, tf, name, l) {
   if (!f || !tf || !/^[A-Za-z_]\w*$/.test(name)) return false;
   const pkg = (/^\s*package\s+([\w.]+)/m.exec(tf.text) || [])[1];
   if (!pkg) return false;
-  if (new RegExp(`\\.\\s*${esc(name)}\\s*(?:<[^;{}()]*>)?\\s*\\(`).test(lineText(f, l))) return false;
+  const line = lineText(f, l);
+  if (!new RegExp(`\\b${esc(name)}\\s*(?:<[^;{}()]*>)?\\s*\\(`).test(line)) return false;
+  if (new RegExp(`\\.\\s*${esc(name)}\\s*(?:<[^;{}()]*>)?\\s*\\(`).test(line)) return false;
   const rx = new RegExp(`^\\s*import\\s+([\\w.]+)\\.${esc(name)}\\s*;?\\s*$`, 'gm');
   for (const m of f.text.replace(/\r/g, '').matchAll(rx)) if (m[1] !== pkg) return true;
   return false;
@@ -261,12 +264,13 @@ function unrelatedSelfCall(f, l, name, lang, owner, receivers, classUp) {
     if (q && !/^(?:this|super)(?:@\w+)?$/.test(q[1])) return false; // qualified by another receiver
   }
   if (receivers.has(owner)) return false; // an inherited member beats anything below
-  // Kotlin: a parameter or property of function type with this name
-  // (`private val nowMs: () -> Long`) is what an unqualified `name()` invokes.
-  if (lang === 'kt' && new RegExp(`\\b${esc(name)}\\s*:\\s*(?:suspend\\s*)?\\(`).test(f.text)) return true;
+  // A scope lambda's implicit receiver resolves before anything outside it.
   for (const m of occ) {
     if (lang === 'kt' && inScopeLambda(f, lineStart + m.index, (k) => k === owner || (classUp(k) || new Set()).has(owner))) return false;
   }
+  // Kotlin: a parameter or property of function type with this name
+  // (`private val nowMs: () -> Long`) is what an unqualified `name()` invokes.
+  if (lang === 'kt' && new RegExp(`\\b${esc(name)}\\s*:\\s*(?:suspend\\s*)?\\(`).test(f.text)) return true;
   // An import of the name keeps the call only when it names the owner class
   // (`import static a.Owner.name;`, Kotlin `import a.Owner.name`, `Owner.*`), or
   // its file class OwnerKt; `import a.Other.name` brings in a different function.
