@@ -334,14 +334,15 @@ class TurnEndEscalation(unittest.TestCase):
         moves = []
         tp = mock.patch.object(cl, "track", lambda k, status=None, comment=None: moves.append(status))
         tp.start(); self.addCleanup(tp.stop)
+        os.environ["WAVE_STATE_HELD"] = "To Do"
         with mock.patch.object(cl, "stop_present", lambda: True):   # STOP still there, but no record
             v = self.send("worker_done", "ABC-7: " + line, outcome="failed")
-        self.assertEqual(v["reason"], "worker failed: ABC-7: " + line)   # negative control: rewound as before
-        self.assertEqual(moves, [None])   # WAVE_STATE_HELD is unset in this env; the reason decides the move
+        self.assertEqual((v["reason"], moves), ("worker failed: ABC-7: " + line, ["To Do"]))   # rewound as before
         run = main / ".claude" / "wave" / "runs" / "abc-7"
         run.mkdir(parents=True)
         (run / "status.json").write_text("﻿" + json.dumps({"stopped": line}), encoding="utf-8")
-        os.environ["WAVE_STATE_HELD"] = "To Do"
+        (main / ".claude" / "wave" / "status.json").write_text(json.dumps({"stopped": line}), encoding="utf-8")
+        self.assertEqual(cl.stop_recorded(".."), "")      # runs/../status.json: a key is one path component
         for body in ("ABC-7: " + line, "NO PR - review NO after 2 rounds"):
             self.d = {"issues": {"ABC-7": issue(status="running", pr=None)}}
             moves.clear()
