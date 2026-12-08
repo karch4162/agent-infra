@@ -600,7 +600,7 @@ class GateEncoding(unittest.TestCase):
 class ConflictRedispatch(CoordinatorTracker):
     """INNOV-465: worker-show returns "terminal" as a plain string; the CONFLICT rebase must use it."""
 
-    def conflict(self, terminal):
+    def conflict(self, terminal, tracker="unset"):
         started = []
 
         def fake_oj(*a):
@@ -610,7 +610,7 @@ class ConflictRedispatch(CoordinatorTracker):
                 started.append(a[a.index("--terminal") + 1])
                 return {"dispatchId": "d2", "taskId": "t2"}
             return {}
-        self.use("unset")
+        self.use(tracker)
         with mock.patch.object(cl, "oj", fake_oj):
             v = self.settle("CONFLICT")
         return v, started
@@ -632,6 +632,24 @@ class ConflictRedispatch(CoordinatorTracker):
         self.assertEqual(started, [])
         self.assertEqual((v["status"], v["reason"]), ("held", "CONFLICT and no terminal handle to redispatch"))
         self.assertIn(("pr", "edit", "12", "--add-label", "wave-held"), edits)
+
+    def test_stop_holds_a_conflict_instead_of_redispatching(self):
+        # INNOV-477: the rebase worker bypasses spawn.sh's STOP check, so settle must not start it
+        os.environ["WAVE_STATE_HELD"] = "On Hold"
+        edits = []
+        with mock.patch.object(cl, "gh", lambda *a: edits.append(a) or self.fake_gh(*a)), \
+                mock.patch.object(cl, "stop_present", lambda: True):
+            v, started = self.conflict("structworker_abc", "jira")
+        self.assertEqual(started, [])
+        self.assertEqual((v["status"], v["reason"], v["rebased"]), ("held", cl.CONFLICT_STOPPED, False))
+        self.assertIn(("pr", "edit", "12", "--add-label", "wave-held"), edits)
+        self.assertEqual(self.calls(), [("comment", "ABC-7", f"wave: held (PR #12) - {cl.CONFLICT_STOPPED}")])
+
+    def test_no_stop_redispatches_a_conflict_once(self):
+        with mock.patch.object(cl, "stop_present", lambda: False):
+            v, started = self.conflict("structworker_abc")
+        self.assertEqual(started, ["structworker_abc"])
+        self.assertEqual(v["status"], "running")
 
 
 class Sweep(unittest.TestCase):

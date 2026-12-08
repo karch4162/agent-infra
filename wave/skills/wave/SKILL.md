@@ -325,6 +325,10 @@ the done state. Human-gated holds are unchanged. The WAVE line lists them as `pa
 apart from held. After `STOP` is removed, `coordinator.sh --resume <run>` (or the next tick)
 re-gates them, merges the ones that still pass and removes the label; one that no longer
 passes (a failed check) is held with that reason.
+A PR that hits its first `CONFLICT` while `STOP` exists is not redispatched for the rebase
+(that worker would bypass `spawn.sh`'s check, INNOV-477): it is held with the reason
+`CONFLICT; not redispatched while STOP exists`, the `wave-held` label and a kept worktree, and
+the ticket gets a comment only, no status move.
 
 The ticket follows the PR through the tick's tracker adapter (`jira_tracker.tracker_for`,
 by `WAVE_TRACKER`; INNOV-463): a held PR moves its ticket back to `WAVE_STATE_HELD` (default

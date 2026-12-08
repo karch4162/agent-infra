@@ -210,6 +210,7 @@ def track(k, status=None, comment=None):
         except Exception as e: log(k, f'tracker {what} failed:', str(e)[:200])  # noqa: BLE001
 STOPPED = 'stopped by STOP'
 PAUSED = 'auto-merge paused by STOP; gate passed'
+CONFLICT_STOPPED = 'CONFLICT; not redispatched while STOP exists'
 def stop_present():
     # the worker's phrase alone is not proof: a failed worker that mentions it must still be rewound
     try:
@@ -220,7 +221,7 @@ def track_hold(k, v):
     # the worker already set the done state (step 5); a held PR is not done. A STOP-ended worker
     # never got there: it left the ticket In Progress for a later run to resume, so comment only.
     pr = f" (PR #{v['pr']})" if v.get('pr') else ''
-    track(k, status=None if (v.get('reason') or '').startswith(STOPPED) else os.environ.get('WAVE_STATE_HELD') or os.environ.get('WAVE_STATE_START'),
+    track(k, status=None if (v.get('reason') or '').startswith((STOPPED, CONFLICT_STOPPED)) else os.environ.get('WAVE_STATE_HELD') or os.environ.get('WAVE_STATE_START'),
           comment=f"wave: held{pr} - {v['reason']}")
 def pr_merged(pr):
     # A PR merged outside this loop (by hand, or the merge landed but gh exited non-zero)
@@ -388,6 +389,9 @@ def settle(d):
                 track(k, comment=f"wave: PR #{pr} merged" + (f" as {sha}" if sha else ''))
             else:
                 v['status'], v['reason'] = 'held', 'gh pr merge failed'
+        elif verdict == 'CONFLICT' and not v['rebased'] and stop_present():
+            # the rebase worker skips spawn.sh's STOP check (INNOV-477); the worker already set done
+            v['status'], v['reason'] = 'held', CONFLICT_STOPPED
         elif verdict == 'CONFLICT' and not v['rebased']:
             # one rebase on the same proven terminal; a second conflict is held
             # Orca returns "terminal" as a plain string handle; older builds sent {"handle": ...} (INNOV-465).
