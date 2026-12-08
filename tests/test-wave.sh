@@ -822,6 +822,8 @@ assert_not_contains "coord-sweep/held-open-kept" "$rm_log" "abc-2"
 assert_not_contains "coord-sweep/nothing-unswept" "$out" "NOT SWEPT"
 # the loop logs to a file beside the state, not to this job's pipe (INNOV-480)
 assert_eq "coord-log/file-written" "0" "$([ -s "$BOX/.wave-run.run_t.log" ] && echo 0 || echo 1)"
+# a fresh run (no log yet) prints no shell error for its own log (INNOV-489)
+assert_not_contains "coord-log/fresh-no-enoent" "$out" "No such file or directory"
 
 # --- coordinator refusal vs crash (INNOV-480): a live loop holding the run lock is
 # supervision, not a crash; a loop that really dies still says "crashed".
@@ -839,9 +841,12 @@ assert_contains "coord-refuse/names-pid" "$out" "pid 4242"
 assert_not_contains "coord-refuse/no-crashed" "$out" "crashed"
 assert_not_contains "coord-refuse/no-report" "$out" "WAVE run_t"
 echo '{"run": "run_t", "issues": {' >"$BOX/.wave-run.run_t.json"   # unreadable state: a real crash
+echo "OLD-LOG-LINE-489" >>"$BOX/.wave-run.run_t.log"   # --resume tails only new output (INNOV-489)
 st=0; (cd "$BOX" && PATH="$CO/bin:$PATH" HOME="$CO/home" CO="$CO" BOX="$BOX" bash "$WAVE/coordinator.sh" --resume run_t) >"$CO/crash.txt" 2>&1 || st=$?
 assert_eq "coord-crash/exit-1" "1" "$st"
 assert_contains "coord-crash/says-crashed" "$(cat "$CO/crash.txt")" "coordinator loop crashed"
+assert_not_contains "coord-crash/resume-skips-old-log" "$(cat "$CO/crash.txt")" "OLD-LOG-LINE-489"
+assert_contains "coord-crash/old-log-kept" "$(cat "$BOX/.wave-run.run_t.log")" "OLD-LOG-LINE-489"
   ;;
 esac
 echo
