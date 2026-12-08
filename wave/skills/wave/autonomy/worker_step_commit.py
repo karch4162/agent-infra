@@ -5,6 +5,7 @@ Helper invoked from worker prompts / orchestrator after a discrete step
 """
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -58,6 +59,8 @@ def stop_after(cwd: str, step: str) -> str:
 def run_dir_for(worktree: str, ticket_id: str, create: bool = False) -> Path | None:
     """<main checkout>/.claude/wave/runs/<ticket>: where the run's status lives, found from
     the worktree, for runtimes (Orca) that cannot hand the worker WAVE_RUN_DIR."""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", ticket_id or ""):
+        return None   # a ticket key is one path component; anything else would write outside runs/
     p = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
                        cwd=worktree, capture_output=True, text=True)
     if p.returncode != 0 or not p.stdout.strip():

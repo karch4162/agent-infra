@@ -232,6 +232,9 @@ class StopSafePoint(unittest.TestCase):
         self.step("review-fix")   # a later run's worker: the old record must not vouch for it
         st = json.loads(status.read_text(encoding="utf-8-sig"))
         self.assertEqual((st.get("stopped"), st["step"]), (None, "review-fix"))
+        (self.control / "STOP").write_text("", encoding="utf-8")   # a ticket key is one path component
+        self.assertIn("stop", self.wsc.commit_step(str(self.wt), "test", "../../escape"))
+        self.assertFalse((self.wt / ".claude" / "wave" / "escape").exists())
 
     def test_stop_is_seen_on_a_step_with_nothing_to_commit(self):
         (self.control / "STOP").write_text("", encoding="utf-8")
