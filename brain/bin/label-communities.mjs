@@ -595,6 +595,17 @@ function transformReport(m, finalLabels, preservedIds, keepLinkNames = new Set()
       `## Communities (${m.members.size} total${thin ?? ''})`);
   }
 
+  // INNOV-482: a report the sync KEPT still carries the Summary counts of the
+  // graph it was written for (team vault POS: 19,294 nodes over a 31,755-node
+  // graph.json, every nightly). Restate the counts line from graph.json, in
+  // generateReport's format; a line whose counts already match stays byte-identical.
+  text = text.replace(/^- ([\d,]+) nodes · ([\d,]+) edges · ([\d,]+) communities[^\r\n]*/m, (line, n, e, c) => {
+    const want = [m.nodeCount, m.linkCount, m.members.size];
+    return [n, e, c].every((v, i) => Number(v.replaceAll(',', '')) === want[i])
+      ? line
+      : `- ${m.nodeCount} nodes · ${m.linkCount} edges · ${m.members.size} communities`;
+  });
+
   // A stale heading was just renamed for the cluster graph.json holds NOW, but it
   // still lists the members of the clustering it came from — wrong documentation,
   // and worse, the next --digest would read those old members, score the overlap

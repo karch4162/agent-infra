@@ -1391,7 +1391,10 @@ fi
 echo "--- INNOV-346. kept report reconciled before stubs regenerate ---"
 write_346_report() { # file [crlf]
   {
-    printf '# Graph Report\n\n## Community Hubs (Navigation)\n'
+    printf '# Graph Report\n\n## Summary\n'
+    printf -- '- 19,294 nodes \302\267 5 edges \302\267 7 communities (6 shown, 1 thin omitted)\n'
+    printf -- '- Extraction: 100%% EXTRACTED\n\n'
+    printf '## Community Hubs (Navigation)\n'
     printf -- '- [[_COMMUNITY_Alpha|Alpha]]\n- [[_COMMUNITY_Beta|Beta]]\n- [[_COMMUNITY_Gamma|Gamma]]\n\n'
     printf '## Communities\n'
     printf '### Community 1 - "Alpha"\nNodes (3): a1, a2, a3\n\n'
@@ -1443,6 +1446,14 @@ run_346() { # tag [crlf]
   # any incoming report naming >= 2 would overwrite Alpha and Beta.
   assert_eq "innov346-$tag/named-count-floor-kept" "3" "$(count_named_labels "$box/$DST_REL")" \
     "report: [$(cat "$box/$DST_REL")]"
+  # INNOV-482: the kept report's Summary counts line is restated from the
+  # graph.json just mirrored (9 nodes, 0 links, 3 communities); the rest of the
+  # Summary is left alone.
+  assert_eq "innov482-$tag/kept-report-summary-counts" \
+    "- 9 nodes $(printf '\302\267') 0 edges $(printf '\302\267') 3 communities" \
+    "$(grep -m1 ' nodes .* edges .* communities' "$box/$DST_REL" | tr -d '\r')"
+  assert_eq "innov482-$tag/other-summary-lines-untouched" "1" \
+    "$(grep -c '^- Extraction: 100% EXTRACTED' "$box/$DST_REL")"
   if grep -q 'Gamma' "$box/err.txt"; then
     pass "innov346-$tag/clearing-is-announced"
   else
