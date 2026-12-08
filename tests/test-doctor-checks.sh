@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# test-doctor-checks.sh — quality gate for /brain:doctor checks 6, 7, 8, 9, 12 and 13:
+# test-doctor-checks.sh — quality gate for /brain:doctor checks 6, 7, 8, 9, 12, 13 and 16:
 #   brain/bin/check-plugin-version.sh   (INNOV-277)
 #   brain/bin/check-allowlist.sh        (INNOV-278)
 #   brain/bin/check-gitignore.sh        (INNOV-281)
 #   brain/bin/check-shadow-install.sh   (INNOV-318, check 12)
 #   brain/bin/check-command-prefix.sh   (INNOV-318, check 13)
 #   brain/bin/check-mirror-source.sh    (INNOV-338, check 6)
+#   brain/bin/check-template-drift.sh   (INNOV-483, check 16)
 # plus check 7 deriving its own plugin key (INNOV-318).
 #
 # Both exist because a silent precondition failure cost this workstream real
@@ -1065,6 +1066,76 @@ assert_prefix "behind/worktree-shared-fetch-verdict" "CURRENT brain-plugin " "$(
 assert_contains "behind/worktree-shared-fetch-age" "as of a fetch 0 days ago" "$(out_all)" "$(evidence)"
 
 fi
+
+echo "--- I. check-template-drift.sh (INNOV-483, check 16) ---"
+
+DRIFT_CHECK="$REPO_ROOT/brain/bin/check-template-drift.sh"
+TPL="$REPO_ROOT/brain/templates/CLAUDE.brain.md"
+# The vault CLAUDE.md is the real template, CRLF (the vault is autocrlf), with
+# one sed edit ($1, may be empty) applied.
+mk_dvault() {
+  BOX="$(mktemp -d "$TMPROOT/boxXXXXXX")"
+  VAULT="$BOX/vault"; mkdir -p "$VAULT/wiki"
+  tr -d '\r' <"$TPL" | sed "${1:-}" | sed 's/$/\r/' >"$VAULT/CLAUDE.md"
+}
+run_drift() {
+  ( unset CLAUDE_PROJECT_DIR
+    BRAIN_ROOT="$VAULT" bash "${DRIFT_SCRIPT:-$DRIFT_CHECK}" "$@"
+  ) >"$BOX/out.txt" 2>"$BOX/err.txt"
+  STATUS=$?
+}
+
+# --- 50. a vault seeded from the current template => OK (CRLF) --------------
+mk_dvault ''
+assert_eq "drift/fixture-is-crlf" "$(tr -d '\r' <"$TPL" | wc -l | tr -d ' ')" "$(crs "$VAULT/CLAUDE.md")"
+run_drift
+assert_eq "drift/current-exit-0" "0" "$STATUS" "$(evidence)"
+assert_prefix "drift/current-verdict" "TEMPLATE-DRIFT: OK" "$(first_line "$BOX/out.txt")" "$(evidence)"
+
+# --- 51. NEGATIVE CONTROL: pre-INNOV-427 XML bullet => DRIFTED, names it ----
+# The wording both real vaults carried when this shipped.
+mk_dvault '/^- \*\*XML and other config formats\*\*/c\
+- **XML and other config formats** — Android `res/` layouts and `AndroidManifest.xml`, YAML, `.properties`. None of it is in the code graph.'
+run_drift
+assert_eq "drift/old-xml-exit-1" "1" "$STATUS" "$(evidence)"
+assert_prefix "drift/old-xml-verdict" "TEMPLATE-DRIFT: DRIFTED - vault CLAUDE.md lacks 1 of" "$(first_line "$BOX/err.txt")" "$(evidence)"
+assert_contains "drift/old-xml-names-section" "[What the graph does not see] - **XML and other config formats**" "$(out_all)" "$(evidence)"
+
+# --- 52. pre-INNOV-452 vault (no INFERRED paragraph) and no signature rule ---
+mk_dvault '/^> \*\*INFERRED edges/d; s/ \*\*Before changing a method.s signature[^*]*\*\*//'
+run_drift
+assert_eq "drift/old-graph-exit-1" "1" "$STATUS" "$(evidence)"
+assert_contains "drift/old-graph-names-inferred" "> **INFERRED edges.**" "$(out_all)" "$(evidence)"
+assert_contains "drift/old-graph-names-staleness" "> **Staleness rule" "$(out_all)" "$(evidence)"
+
+# --- 53. owner-added lines and a localised query list are not drift ---------
+mk_dvault '/^\*\*How to query the graph:\*\*/a\
+\
+- **Vault examples:** `graphify explain "Foo" --graph graphify/app/graph.json`.\
+
+/^Questions that touch these need a raw search./a\
+\
+Owner note: the payments repo is not mirrored.'
+sed -i 's/generic terms collide across repos/generic terms (`match`, `set`) collide across all four repos/' "$VAULT/CLAUDE.md"
+run_drift
+assert_eq "drift/owner-lines-exit-0" "0" "$STATUS" "$(evidence)"
+
+# --- 54. not a vault / no CLAUDE.md => SKIPPED --------------------------------
+BOX="$(mktemp -d "$TMPROOT/boxXXXXXX")"; VAULT="$BOX"
+run_drift
+assert_prefix "drift/non-vault-skipped" "TEMPLATE-DRIFT: SKIPPED" "$(first_line "$BOX/out.txt")" "$(evidence)"
+mkdir -p "$VAULT/wiki"
+run_drift
+assert_prefix "drift/no-claude-md-skipped" "TEMPLATE-DRIFT: SKIPPED - vault has no CLAUDE.md" "$(first_line "$BOX/out.txt")" "$(evidence)"
+
+# --- 55. a template whose headings were renamed is SKIPPED, never OK ---------
+mk_dvault ''
+mkdir -p "$BOX/plug/bin" "$BOX/plug/templates"
+cp "$DRIFT_CHECK" "$BOX/plug/bin/"
+tr -d '\r' <"$TPL" | sed 's/^## The 3-step query rule/## Query rule/; s/^## What the graph does not see/## Blind spots/' >"$BOX/plug/templates/CLAUDE.brain.md"
+DRIFT_SCRIPT="$BOX/plug/bin/check-template-drift.sh" run_drift
+assert_eq "drift/no-sections-exit-0" "0" "$STATUS" "$(evidence)"
+assert_prefix "drift/no-sections-skipped" "TEMPLATE-DRIFT: SKIPPED - no graph-guidance sections" "$(first_line "$BOX/out.txt")" "$(evidence)"
 
 echo
 echo "$PASSED passed, $FAILED failed"
