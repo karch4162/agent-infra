@@ -5,6 +5,7 @@
 # Per-project config lives in the TARGET repo, committed:
 #   .claude/wave/config.env   required - tracker + queue (see config.example.env)
 #   .claude/wave/notes.md     optional - project rules appended to the worker prompt
+# plus .claude/wave/config.local.env: optional, gitignored, per-person; its keys win.
 # Bash 3.2-safe (INNOV-284): see tests/test-bash32-portability.sh.
 
 WAVE_HOME="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -23,6 +24,13 @@ WAVE_NOTES_FILE="$ROOT/.claude/wave/notes.md"
 _WAVE_RUNTIME_ENV="${WAVE_RUNTIME:-}"
 # shellcheck disable=SC1090
 . <(sed '1s/^\xef\xbb\xbf//' "$WAVE_CONFIG")  # Windows editors add a BOM; bash would read it as part of the first key
+# Per-person overrides (INNOV-487): a gitignored config.local.env, sourced after
+# config.env so its keys win. It exists only where someone wrote it, so a linked
+# worktree (review.sh runs in one) falls back to the main checkout's copy.
+WAVE_CONFIG_LOCAL="$ROOT/.claude/wave/config.local.env"
+[ -f "$WAVE_CONFIG_LOCAL" ] || WAVE_CONFIG_LOCAL="$MAIN_CHECKOUT/.claude/wave/config.local.env"
+# shellcheck disable=SC1090
+[ ! -f "$WAVE_CONFIG_LOCAL" ] || . <(sed -e '1s/^\xef\xbb\xbf//' -e 's/\r$//' "$WAVE_CONFIG_LOCAL")
 [ -z "$_WAVE_RUNTIME_ENV" ] || WAVE_RUNTIME="$_WAVE_RUNTIME_ENV"
 
 for v in WAVE_TRACKER WAVE_QUEUE WAVE_STATE_START WAVE_STATE_DONE WAVE_FILE_TO; do
@@ -107,6 +115,8 @@ wave_exclude() {  # $1 = gitignore pattern
   exclude="$(git rev-parse --git-common-dir)/info/exclude"
   grep -qxF "$1" "$exclude" 2>/dev/null || echo "$1" >> "$exclude"
 }
+# The per-person overrides never show as untracked or get committed by accident.
+wave_exclude '.claude/wave/config.local.env'
 
 # True when $2 contains a line starting with marker $1 and nothing but bullets after
 # it, i.e. the reviewer finished. Shared by review.sh and plan-review.sh.

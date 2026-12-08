@@ -85,7 +85,7 @@ export WAVE_TURN_END_GRACE_MIN
 # run lock (INNOV-480). Exit 3 is take_lock refusing: another loop owns the run.
 loop() {
   local off tp rc
-  : >>"$LOG"; off=$(( $(wc -c <"$LOG") + 1 ))   # create first: a missing log made wc print ENOENT (INNOV-489)
+  : >>"$LOG"; off=$(( $(wc -c <"$LOG") + 1 ))
   tail -c +"$off" -f "$LOG" & tp=$!
   python "$WAVE_HOME_NATIVE/autonomy/coordinator_loop.py" "$@" >>"$LOG" 2>&1; rc=$?
   sleep 1; { kill "$tp"; wait "$tp"; } 2>/dev/null   # ponytail: 1s for tail to print the last lines
