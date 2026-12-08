@@ -1,0 +1,307 @@
+#!/usr/bin/env node
+// cross-lang-calls.mjs — drop INFERRED Java<->Kotlin `calls` links that cannot be
+// right (INNOV-486).
+//
+// WHY THIS EXISTS. graphify resolves a call across the Java/Kotlin boundary by
+// NAME only (confidence INFERRED, score 0.85). One new node with a common name
+// becomes a magnet: a Kotlin `object : Runnable` collected 143 links from Java
+// `new Runnable() {}`, a POSActivity `findViewById` override 66 from Kotlin
+// dialogs calling their own. Like the Android layout pass (INNOV-427) this is a
+// deterministic, brain-side post-build pass run by sync-graph.sh before a mirror
+// is published, so the CI rebuild reproduces it.
+//
+// WHAT IT DROPS. Only links with relation `calls`, confidence `INFERRED`, one end
+// in a .java file and the other in a .kt file, when:
+//   anonymous — the target is a Kotlin anonymous object (`object : X` in a body;
+//               graphify id `..._object_<name>_l<line>`). Nothing calls one by name.
+//   private   — the target is a Java member declared `private`; another file
+//               cannot call it.
+//   receiver  — the target is a class member and every occurrence of its name on
+//               the call line is unqualified or this./super.-qualified, yet nothing
+//               in the caller's file can be that class: no class (named or
+//               anonymous) in the file is it or extends/implements it, no
+//               `object : X` / `new X(...) {` / `fun X.` extension in the file has
+//               it as an ancestor, and the name is not imported (static import,
+//               Kotlin import). A Kotlin call inside a with()/apply/run scope has
+//               an unknown receiver and is kept.
+// Everything else is KEPT, including every case the pass cannot read or decide
+// (no build commit, blob missing, name not on the call line, a qualified call):
+// unknown = keep. Constructor links (target is a class) and static-import calls
+// are kept by construction.
+//
+// SOURCE OF TRUTH. Source is read from the graph's built_at_commit through one
+// `git cat-file --batch`, never the working tree, so a dirty or moved checkout
+// cannot skew the result. Blob paths must be repo-relative with no `..`.
+//
+// IDEMPOTENT and BYTE-PRESERVING: a second run drops nothing; the graph is
+// written back in graphify's own JSON format (writeGraph, android-layouts.mjs).
+//
+// USAGE
+//   node cross-lang-calls.mjs <build-dir> [--graph <graph.json>] [--dry-run]
+//
+// CONTRACT (sync-graph.sh and tests/cross-lang-calls.test.mjs depend on it). The
+// first line of stdout is one of:
+//   exit 0  "CROSS-LANG-CALLS: OK - dropped <n> of <m> inferred Java/Kotlin call link(s) (anonymous <a>, private <p>, receiver <r>) (written|unchanged|dry run)"
+//   exit 0  "CROSS-LANG-CALLS: SKIPPED - <reason>"   nothing written
+//   exit 2  "CROSS-LANG-CALLS: ERROR - <reason>"     nothing written
+import { readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { blankCommentsAndStrings, parsePyJson, writeGraph } from './android-layouts.mjs';
+
+const extOf = (p) => { const m = /\.(java|kt)$/i.exec(String(p || '')); return m ? m[1].toLowerCase() : ''; };
+const lineNo = (loc) => { const m = /^L(\d+)/.exec(String(loc || '')); return m ? Number(m[1]) : 0; };
+const bareName = (label) => String(label || '').replace(/^\./, '').replace(/\(\)$/, '');
+const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const safeRel = (p) => typeof p === 'string' && p !== '' && !p.startsWith('/') && !/^[A-Za-z]:/.test(p)
+  && !p.replace(/\\/g, '/').split('/').includes('..');
+const ANON = /_object_[a-z0-9_]+_l\d+$/;
+// A `{` whose lambda gives the call an implicit receiver. `Ctor(...).apply {` types
+// it as Ctor; any other with()/apply/run/buildX receiver is unknown.
+const SCOPE_OPENER = /(?:\bwith\s*\(.*\)|\b(?:apply|run)|\bbuild(?:String|List|Set|Map)\s*(?:\([^)]*\))?)\s*$/;
+const TYPED_SCOPE = /(?:^|[^\w.])([A-Z]\w*)\s*(?:<[^>]*>)?\s*\([^()]*\)\s*\.\s*(?:apply|run)\s*$/;
+
+// The candidate links: INFERRED calls across the Java/Kotlin boundary.
+export function candidates(graph) {
+  const links = Array.isArray(graph.links) ? graph.links : Array.isArray(graph.edges) ? graph.edges : [];
+  const byId = new Map((graph.nodes || []).map((n) => [n && n.id, n]));
+  return links.filter((e) => {
+    if (!e || e.relation !== 'calls' || e.confidence !== 'INFERRED') return false;
+    const a = extOf((byId.get(e.source) || {}).source_file), b = extOf((byId.get(e.target) || {}).source_file);
+    return a && b && a !== b;
+  });
+}
+
+// readBlob(relPath) -> file text, or null when it cannot be read.
+export function prune(graph, readBlob) {
+  const linkKey = Array.isArray(graph.links) ? 'links' : Array.isArray(graph.edges) ? 'edges' : 'links';
+  const links = Array.isArray(graph[linkKey]) ? graph[linkKey] : [];
+  const nodes = Array.isArray(graph.nodes) ? graph.nodes : [];
+  const byId = new Map(nodes.map((n) => [n && n.id, n]));
+  const cands = new Set(candidates(graph));
+  const stats = { candidates: cands.size, anonymous: 0, private: 0, receiver: 0 };
+  if (!cands.size) return stats;
+
+  const owner = new Map(); // member id -> class id
+  const parents = new Map(); // class id -> [ancestor ids]
+  for (const e of links) {
+    if (!e) continue;
+    if (e.relation === 'method' && !owner.has(e.target)) owner.set(e.target, e.source);
+    if (e.relation === 'inherits' || e.relation === 'implements') {
+      if (!parents.has(e.source)) parents.set(e.source, []);
+      parents.get(e.source).push(e.target);
+    }
+  }
+  const classesByFile = new Map();
+  const classesByName = new Map();
+  for (const n of nodes) {
+    if (!n || !n._callable_class) continue;
+    const sf = String(n.source_file || '');
+    if (!classesByFile.has(sf)) classesByFile.set(sf, []);
+    classesByFile.get(sf).push(n.id);
+    const k = bareName(n.label).toLowerCase();
+    if (!classesByName.has(k)) classesByName.set(k, []);
+    classesByName.get(k).push(n.id);
+  }
+  // simple name of a class id; a stub ancestor that is not a node uses its id tail
+  const nameOf = (id) => { const n = byId.get(id); return n ? bareName(n.label).toLowerCase() : String(id).split('_').pop(); };
+  const closure = new Map(); // class id -> Set of lowercased names of itself and every ancestor
+  const namesUp = (id) => {
+    if (closure.has(id)) return closure.get(id);
+    const names = new Set();
+    const seen = new Set([id]);
+    const stack = [id];
+    while (stack.length) {
+      const x = stack.pop();
+      names.add(nameOf(x));
+      for (const p of parents.get(x) || []) if (!seen.has(p)) { seen.add(p); stack.push(p); }
+    }
+    closure.set(id, names);
+    return names;
+  };
+
+  // names of every class called `k` and their ancestors; null when no such class
+  const classUp = (k) => {
+    const ids = classesByName.get(k);
+    if (!ids) return null;
+    const out = new Set();
+    for (const id of ids) for (const x of namesUp(id)) out.add(x);
+    return out;
+  };
+  const texts = new Map();
+  const blanked = (rel) => {
+    if (!texts.has(rel)) {
+      const raw = safeRel(rel) ? readBlob(rel) : null;
+      texts.set(rel, raw == null ? null : { raw, text: blankCommentsAndStrings(raw), starts: lineStarts(raw) });
+    }
+    return texts.get(rel);
+  };
+  // Lowercased names every receiver in the caller's file can answer to.
+  const receiverNames = new Map();
+  const receiversOf = (rel, f) => {
+    if (receiverNames.has(rel)) return receiverNames.get(rel);
+    const names = new Set();
+    const addTree = (id) => { for (const x of namesUp(id)) names.add(x); };
+    for (const id of classesByFile.get(rel) || []) addTree(id);
+    const textual = [
+      /\bobject\s*:\s*([A-Za-z_]\w*)/g,
+      /\bnew\s+(?:[\w.]+\.)?([A-Za-z_]\w*)\s*(?:<[^;{}]*?>)?\s*\([^;{}]*\)\s*\{/g,
+      /\bfun\s+(?:<[^>]*>\s*)?(?:[\w.]+\.)?([A-Z]\w*)(?:<[^>]*>)?\??\./g,
+    ];
+    for (const rx of textual) {
+      for (const m of f.text.matchAll(rx)) {
+        const k = m[1].toLowerCase();
+        names.add(k);
+        for (const id of classesByName.get(k) || []) addTree(id);
+      }
+    }
+    receiverNames.set(rel, names);
+    return names;
+  };
+
+  const drop = new Set();
+  for (const e of cands) {
+    const t = byId.get(e.target);
+    const name = bareName(t.label);
+    if (t._callable_class && ANON.test(String(t.id))) { drop.add(e); stats.anonymous++; continue; }
+    const cls = owner.get(t.id);
+    if (!cls || !/^[A-Za-z_]\w*$/.test(name)) continue; // only class members with a plain name
+    if (extOf(t.source_file) === 'java') {
+      const tf = blanked(String(t.source_file));
+      const decl = tf && lineText(tf, lineNo(t.source_location));
+      if (decl && new RegExp(`\\bprivate\\b[^=;{}]*\\b${esc(name)}\\s*\\(`).test(decl)) { drop.add(e); stats.private++; continue; }
+    }
+    const src = String(e.source_file || (byId.get(e.source) || {}).source_file || '');
+    const f = blanked(src);
+    if (!f) continue;
+    if (unrelatedSelfCall(f, lineNo(e.source_location), name, extOf(src), nameOf(cls), receiversOf(src, f), classUp)) {
+      drop.add(e); stats.receiver++;
+    }
+  }
+  if (drop.size) graph[linkKey] = links.filter((e) => !drop.has(e));
+  return stats;
+}
+
+function lineStarts(s) {
+  const starts = [0];
+  for (let i = 0; i < s.length; i++) if (s.charCodeAt(i) === 10) starts.push(i + 1);
+  return starts;
+}
+function lineText(f, l) {
+  if (l < 1 || l > f.starts.length) return '';
+  return f.text.slice(f.starts[l - 1], l < f.starts.length ? f.starts[l] : f.text.length);
+}
+
+// True only when the call on line `l` is provably not a call on class `owner`.
+function unrelatedSelfCall(f, l, name, lang, owner, receivers, classUp) {
+  const line = lineText(f, l);
+  if (!line) return false;
+  const occ = [...line.matchAll(new RegExp(`\\b${esc(name)}\\b`, 'g'))].filter((m) => {
+    const pre = line.slice(0, m.index), post = line.slice(m.index + name.length);
+    if (/\bfun\s+(?:<[^>]*>\s*)?(?:[\w.<>?]+\.)?$/.test(pre)) return false; // a definition
+    return /^\s*(?:<[^;{}()]*>)?\s*[({]/.test(post); // a call or trailing lambda
+  });
+  if (!occ.length) return false;
+  const lineStart = f.starts[l - 1];
+  for (const m of occ) {
+    const pre = line.slice(0, m.index);
+    const q = /([\w)\]>?!@]+)\s*(?:\?\.|\.|::)\s*$/.exec(pre);
+    if (q && !/^(?:this|super)(?:@\w+)?$/.test(q[1])) return false; // qualified by another receiver
+    if (lang === 'kt' && inScopeLambda(f, lineStart + m.index, (k) => k === owner || (classUp(k) || new Set()).has(owner))) return false;
+  }
+  if (receivers.has(owner)) return false;
+  const imp = new RegExp(`^\\s*import\\s+(?:static\\s+)?[\\w.]+\\.(?:${esc(name)}|\\*)\\s*;?\\s*$`, 'm');
+  if (imp.test(f.text.replace(/\r/g, ''))) return false;
+  return true;
+}
+
+// Could a scope lambda around `at` be the call's receiver? A `Ctor().apply {` scope
+// counts only when related(ctor name) says so; an untyped with/apply/run/buildX does.
+function inScopeLambda(f, at, related) {
+  let depth = 0;
+  for (let i = at - 1; i >= 0; i--) {
+    const c = f.text[i];
+    if (c === '}') depth++;
+    else if (c === '{') {
+      if (depth > 0) { depth--; continue; }
+      const ls = f.text.lastIndexOf('\n', i - 1) + 1;
+      const head = f.text.slice(ls, i);
+      const typed = TYPED_SCOPE.exec(head);
+      if (typed) { if (related(typed[1].toLowerCase())) return true; continue; }
+      if (SCOPE_OPENER.test(head)) return true;
+    }
+  }
+  return false;
+}
+
+// One `git cat-file --batch` over every blob the pass may read.
+function blobReader(buildDir, sha, rels) {
+  const git = (args, input) => spawnSync('git', ['-C', buildDir, ...args], { input, maxBuffer: 1 << 30 });
+  const pre = git(['rev-parse', '--show-prefix']);
+  if (pre.status !== 0) return null;
+  const prefix = pre.stdout.toString().trim();
+  const list = [...rels].filter(safeRel);
+  const out = git(['cat-file', '--batch'], list.map((r) => `${sha}:${prefix}${r.replace(/\\/g, '/')}\n`).join(''));
+  if (out.status !== 0) return null;
+  const buf = out.stdout;
+  const blobs = new Map();
+  let i = 0;
+  for (const r of list) {
+    const nl = buf.indexOf(10, i);
+    if (nl === -1) break;
+    const header = buf.slice(i, nl).toString();
+    i = nl + 1;
+    const m = /^\S+ (\S+) (\d+)$/.exec(header);
+    if (!m) continue; // "<obj> missing"
+    const size = Number(m[2]);
+    if (m[1] === 'blob') blobs.set(r, buf.slice(i, i + size).toString('utf8'));
+    i += size + 1;
+  }
+  return (rel) => (blobs.has(rel) ? blobs.get(rel) : null);
+}
+
+function main(argv) {
+  let buildDir = '', graphPath = '', dryRun = false;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--graph') graphPath = argv[++i] || '';
+    else if (a === '--dry-run') dryRun = true;
+    else if (a.startsWith('-')) return error(`unknown flag '${a}'`);
+    else if (!buildDir) buildDir = a;
+    else return error(`unexpected argument '${a}'`);
+  }
+  if (!buildDir) return error('usage: cross-lang-calls.mjs <build-dir> [--graph <graph.json>] [--dry-run]');
+  buildDir = resolve(buildDir);
+  graphPath = graphPath ? resolve(graphPath) : join(buildDir, 'graphify-out', 'graph.json');
+  let text;
+  try { text = readFileSync(graphPath, 'utf8'); } catch (e) { return error(`cannot read ${graphPath}: ${e.message}`); }
+  let graph;
+  try { graph = parsePyJson(text); } catch (e) { return error(`${graphPath} is not JSON: ${e.message}`); }
+  if (!graph || typeof graph !== 'object' || !Array.isArray(graph.nodes)) return error(`${graphPath} has no nodes array`);
+
+  const cands = candidates(graph);
+  if (!cands.length) return skipped('no inferred Java/Kotlin call links');
+  const sha = typeof graph.built_at_commit === 'string' && /^[0-9a-f]{7,40}$/i.test(graph.built_at_commit) ? graph.built_at_commit : '';
+  if (!sha) return skipped('graph.json carries no built_at_commit, so the source it was built from cannot be read');
+  const byId = new Map(graph.nodes.map((n) => [n && n.id, n]));
+  const rels = new Set();
+  for (const e of cands) {
+    rels.add(String(e.source_file || (byId.get(e.source) || {}).source_file || ''));
+    rels.add(String((byId.get(e.target) || {}).source_file || ''));
+  }
+  const readBlob = blobReader(buildDir, sha, rels);
+  if (!readBlob) return skipped(`${buildDir} is not a git checkout holding ${sha.slice(0, 12)}`);
+  const s = prune(graph, readBlob);
+  const dropped = s.anonymous + s.private + s.receiver;
+  const state = writeGraph(graphPath, text, graph, dryRun);
+  console.log(`CROSS-LANG-CALLS: OK - dropped ${dropped} of ${s.candidates} inferred Java/Kotlin call link(s) (anonymous ${s.anonymous}, private ${s.private}, receiver ${s.receiver}) (${state})`);
+  return 0;
+}
+
+function skipped(why) { console.log(`CROSS-LANG-CALLS: SKIPPED - ${why}; graph left as it was`); return 0; }
+function error(msg) { console.log(`CROSS-LANG-CALLS: ERROR - ${msg}`); return 2; }
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  process.exitCode = main(process.argv.slice(2));
+}
