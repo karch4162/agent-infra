@@ -16,7 +16,8 @@
 # to the one push only; unset = git's own auth), BRAIN_GH (gh command, default gh).
 #
 # Prints one PLUGIN-PIN: line. CURRENT (pin is the newest release), PENDING (the
-# open PR already pins it), UPDATED (branch pushed, PR opened or edited; with
+# open PR already pins it), SKIPPED (a human closed our PR for this release unmerged;
+# a later release is proposed again), UPDATED (branch pushed, PR opened or edited; with
 # --dry-run, nothing pushed), REFUSED (exit 1: malformed pin, lookup or push failed).
 set -uo pipefail
 
@@ -121,6 +122,19 @@ if [ -n "$pr_url" ] && origin_git fetch -q origin "refs/heads/$BRANCH" 2>/dev/nu
    [ "$(git -C "$vault" show "FETCH_HEAD:$PIN_FILE" 2>/dev/null | read_pin)" = "$new_sha" ]; then
   echo "PLUGIN-PIN: PENDING $new_tag - $pr_url"; exit 0
 fi
+# A human closing our PR unmerged skips that release (INNOV-490). gh's closed state
+# includes merged PRs; only CLOSED counts. The release a closed PR proposed is its
+# frozen head's pin file (refs/pull/<n>/head), never its title.
+closed=$("$GH" pr list --head "$BRANCH" --state closed --json number,url,isCrossRepository,state \
+  --jq '.[] | (.number | tostring) + "\t" + .url + "\t" + (.isCrossRepository | tostring) + "\t" + .state') ||
+  refuse "could not list closed PRs for $BRANCH"
+while IFS=$'\t' read -r n curl cross st; do
+  [ "$cross" = false ] && [ "$st" = CLOSED ] || continue
+  origin_git fetch -q origin "refs/pull/$n/head" 2>/dev/null || refuse "could not read closed PR $curl"
+  if [ "$(git -C "$vault" show "FETCH_HEAD:$PIN_FILE" 2>/dev/null | read_pin)" = "$new_sha" ]; then
+    echo "PLUGIN-PIN: SKIPPED $new_tag - $curl was closed unmerged"; exit 0
+  fi
+done <<< "$(printf '%s\n' "$closed" | tr -d '\r')"
 
 base=${BASE:-$(git -C "$vault" rev-parse --abbrev-ref HEAD)}
 # The branch is rebuilt from the base each run, so the PR is always one commit.
