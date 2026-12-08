@@ -79,27 +79,26 @@ test('vault template matches the reminder (INNOV-356)', () => {
   assert.match(tpl, /INFERRED edge.*lead, not a fact/i);
   assert.match(tpl, /confirm.*search.*say.*inferred/i);
   assert.match(staleness, /not found in the graph/);
+  assert.match(staleness, /Before changing a method's signature, always run a raw search for its callers; never rely on the graph's caller list/);
   assert.doesNotMatch(tpl, /natural language/);
   assert.ok(tpl.indexOf('graphify explain') >= 0 && tpl.indexOf('graphify explain') < tpl.indexOf('graphify query'));
   assert.ok(tpl.indexOf('graphify affected') >= 0 && tpl.indexOf('graphify affected') < tpl.indexOf('graphify query'));
   assert.match(tpl, /## What the graph does not see[\s\S]*XML[\s\S]*field[\s\S]*language/);
 });
-test('init offers the INNOV-356 graph wording to vaults that predate it (INNOV-368)', () => {
+test('init offers template graph wording to vaults that predate it (INNOV-368, INNOV-483)', () => {
   const read = p => readFileSync(fileURLToPath(new URL(p, import.meta.url)), 'utf8').replace(/\r/g, '');
   const tpl = read('../brain/templates/CLAUDE.brain.md');
   const init = read('../brain/skills/init/SKILL.md');
-  const heading = '## What the graph does not see';
-  // init keys its check on a heading the template must still carry verbatim
-  assert.ok(tpl.split('\n').includes(heading), `template lost "${heading}"`);
-  const offer = init.split('\n').find(l => l.includes('does **not** have a `' + heading + '`'));
-  assert.ok(offer, 'init must offer the section to a CLAUDE.md lacking the heading');
-  assert.match(offer, /Staleness rule/);
-  assert.match(offer, /How to query the graph/);
-  const inferredOffer = init.split('\n').find(l => l.includes('does **not** contain `lead, not a fact`'));
-  assert.ok(inferredOffer, 'init must offer the INFERRED-edge rule to vaults that already have the prior graph wording');
-  assert.match(inferredOffer, /lead, not a fact/);
-  assert.match(inferredOffer, /ask first/);
+  const drift = read('../brain/bin/check-template-drift.sh');
+  // the drift script keys on headings the template must still carry verbatim
+  for (const heading of ['## The 3-step query rule', '## What the graph does not see', '**How to query the graph:**']) {
+    assert.ok(tpl.split('\n').includes(heading), `template lost "${heading}"`);
+    assert.ok(drift.includes(heading), `check-template-drift.sh no longer names "${heading}"`);
+  }
+  const offer = init.split('\n').find(l => l.includes('check-template-drift.sh'));
+  assert.ok(offer, 'init must run the drift check on an existing vault');
   assert.match(offer, /ask first/);
+  assert.match(offer, /How to query the graph/);
 });
 test('hook command tests for the graph in the shell before starting Node (INNOV-357)', t => {
   const base = mkdtempSync(join(tmpdir(), 'brain-hooks-'));

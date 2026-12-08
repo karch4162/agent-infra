@@ -137,6 +137,13 @@ Resolve the vault as `$BRAIN_ROOT` (else cwd). **Pinned graphify version: `0.9.7
     - **Exit `0` (`GOVERNANCE: OK`) →** ✅, quote the line. No `brain.json` is OK: nothing is declared.
     - **Exit `0` (`GOVERNANCE: WARN`) →** ⚠️ **no scripted repair**, relay each line **verbatim**. An area with no `owner` is a finding, never a refusal. A trusted note that already carries a restricted tag outside a `restricted` area will be refused the next time a commit touches it. A missing or stale `.github/CODEOWNERS` line: generate the lines with `node "${CLAUDE_PLUGIN_ROOT}/bin/check-governance.mjs" --print-codeowners` and commit them through a PR. CODEOWNERS routes review of an area to its owner; it is not a read control either.
     - **Exit `1` (`GOVERNANCE: INVALID`) →** ❌ **every vault commit refuses until it is fixed** (the gate fails closed). Relay verbatim; the fix is a `brain.json` edit through a PR. Skip this check if check 4 failed.
+16. **Vault graph guidance vs the template (INNOV-483)** — `/brain:init` copies `templates/CLAUDE.brain.md` into a new vault only, so later graph-guidance changes (INNOV-427's indexed layouts, INNOV-452's INFERRED-edge rule) never reach an existing vault's `CLAUDE.md`. This compares the template's `## The 3-step query rule` and `## What the graph does not see` sections with the vault, passage by passage, and names each template passage the vault lacks or words differently. Lines the vault added are not drift; the "How to query the graph" list is not compared, because vaults localise its examples.
+    ```bash
+    bash "${CLAUDE_PLUGIN_ROOT}/bin/check-template-drift.sh"   # from the vault root, or with BRAIN_ROOT=<vault> set
+    ```
+    - **Exit `0` (`TEMPLATE-DRIFT: OK`) →** ✅, quote the line.
+    - **Exit `1` (`TEMPLATE-DRIFT: DRIFTED`) →** ⚠️ → **R11**. Relay verbatim.
+    - **`TEMPLATE-DRIFT: SKIPPED` (exit `0`) →** ⚠️ "skipped — <reason>", never ✅. Skip if check 4 failed.
 
 ## Repairs (ask before R1 and R9 — they touch global installs)
 
@@ -183,6 +190,8 @@ Resolve the vault as `$BRAIN_ROOT` (else cwd). **Pinned graphify version: `0.9.7
   ```
   Rewrites **only** stale `/<ns>:<skill>` tokens, in place — line endings and every other byte survive, and a file with nothing stale is not touched. Show the diff and confirm first. Afterwards commit it **deliberately**: `CLAUDE.md` is a governance file outside `.saveinclude`, so `vault-commit.sh` refuses it by design and no brain command will commit it for you.
 
+- **R11 — vault graph guidance behind the template.** **Ask first via AskUserQuestion, never auto-edit.** For each passage check 16 named, show the vault's current wording beside the template's (`${CLAUDE_PLUGIN_ROOT}/templates/CLAUDE.brain.md`) and offer to replace it with the template's. Keep every vault-specific line the owner added, and leave passages the user declines as they are. Re-run check 16. Afterwards commit `CLAUDE.md` **deliberately**: it is a governance file outside `.saveinclude`, so `vault-commit.sh` refuses it by design and no brain command will commit it for you.
+
 ## Prevention (why pinning matters)
 
 The churn is driven by graphify's own skill auto-running `uv tool install --upgrade graphifyy` whenever
@@ -212,5 +221,6 @@ Brain doctor — <vault name or path>
   command prefix       ❌ vault CLAUDE.md names /tray-brain: x4, installed is /brain: → offer R10
   LLM egress           ✅ EGRESS: OK - scanned 63 file(s), no graphify LLM subcommand invoked
   area governance      ⚠️ GOVERNANCE: WARN - 1 finding(s) in brain.json's governance: area 'ops' has no owner
+  graph guidance       ⚠️ TEMPLATE-DRIFT: DRIFTED - vault CLAUDE.md lacks 2 of 14 graph-guidance passage(s) → offer R11
 <then apply confirmed repairs and re-check>
 ```
