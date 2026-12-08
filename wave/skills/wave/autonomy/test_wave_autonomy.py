@@ -1064,7 +1064,9 @@ class Config(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             p = Path(td) / "config.env"
             p.write_text("WAVE_DAILY_TICKET_CAP=3\nWAVE_STATE_DONE=Validate\n", encoding="utf-8")
-            with mock.patch.dict(os.environ, {}, clear=True):
+            with mock.patch.dict(os.environ, {}, clear=False):
+                for k in ("WAVE_DAILY_TICKET_CAP", "WAVE_SELF", "WAVE_STATE_DONE"):
+                    os.environ.pop(k, None)
                 self.assertEqual(load_autonomy_config(p).daily_ticket_cap, 3)   # absent: unchanged
                 (Path(td) / "config.local.env").write_text(
                     "﻿WAVE_DAILY_TICKET_CAP=9\nWAVE_SELF=me\r\n", encoding="utf-8")
@@ -1072,6 +1074,25 @@ class Config(unittest.TestCase):
             self.assertEqual(cfg.daily_ticket_cap, 9)          # override (BOM-prefixed first key)
             self.assertEqual(cfg.self_names, ("me",))          # local-only key (CRLF)
             self.assertEqual(cfg.state_done, "Validate")       # untouched committed key
+
+    def test_config_local_env_worktree_reads_main_checkout(self):
+        # The gitignored file exists only in the main checkout; a linked worktree's
+        # config.env must still pick it up (lib.sh does the same).
+        with tempfile.TemporaryDirectory() as td:
+            main, wt = Path(td) / "main", Path(td) / "wt"
+            git = lambda *a: subprocess.run(["git", *a], check=True, capture_output=True)
+            git("init", "-q", str(main))
+            git("-C", str(main), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "i")
+            git("-C", str(main), "worktree", "add", "-q", "-b", "wt", str(wt))
+            for d in (main, wt):
+                (d / ".claude" / "wave").mkdir(parents=True)
+                (d / ".claude" / "wave" / "config.env").write_text("WAVE_DAILY_TICKET_CAP=3\n", encoding="utf-8")
+            cfg_path = wt / ".claude" / "wave" / "config.env"
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("WAVE_DAILY_TICKET_CAP", None)
+                self.assertEqual(load_autonomy_config(cfg_path).daily_ticket_cap, 3)
+                (main / ".claude" / "wave" / "config.local.env").write_text("WAVE_DAILY_TICKET_CAP=5\n", encoding="utf-8")
+                self.assertEqual(load_autonomy_config(cfg_path).daily_ticket_cap, 5)
 
     def test_repo_cap_reads_config_local_env(self):
         # wave_run.caps_for exports the repo cap as env to the tick, so the local

@@ -79,8 +79,32 @@ def load_config_env(path: Path | None = None) -> dict[str, str]:
         path = wave_dir() / "config.env"
     out = _parse_env_file(path)
     if path.name == "config.env":
-        out.update(_parse_env_file(path.with_name("config.local.env")))
+        local = path.with_name("config.local.env")
+        if not local.exists():   # a linked worktree has no copy: use the main checkout's, as lib.sh does
+            main = _main_checkout(path.parent)
+            if main is not None:
+                local = main / ".claude" / "wave" / "config.local.env"
+        out.update(_parse_env_file(local))
     return out
+
+
+def _main_checkout(start: Path) -> Path | None:
+    """The main checkout when start is inside a linked worktree, else None. Reads the
+    .git file + commondir instead of forking git (the tick's tests stub Popen)."""
+    for d in (start, *start.parents):
+        dot = d / ".git"
+        if dot.is_dir():
+            return None
+        if dot.is_file():
+            try:
+                gitdir = Path(dot.read_text(encoding="utf-8").split("gitdir:", 1)[1].strip())
+                if not gitdir.is_absolute():
+                    gitdir = d / gitdir
+                common = (gitdir / (gitdir / "commondir").read_text(encoding="utf-8").strip()).resolve()
+            except (OSError, IndexError):
+                return None
+            return common.parent
+    return None
 
 
 def _parse_env_file(path: Path) -> dict[str, str]:
