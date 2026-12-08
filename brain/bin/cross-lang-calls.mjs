@@ -21,13 +21,15 @@
 //               in the caller's file can be that class: no class (named or
 //               anonymous) in the file is it or extends/implements it, no
 //               `object : X` / `new X(...) {` / `fun X.` extension in the file has
-//               it as an ancestor, and the name is not imported (static import,
-//               Kotlin import). A Kotlin call inside a with()/apply/run scope has
-//               an unknown receiver and is kept.
+//               it as an ancestor, and the name is not imported FROM that class
+//               (`import static a.Owner.name;`, Kotlin `import a.Owner.name`). A
+//               Kotlin call inside an untyped with()/apply/run scope has an unknown
+//               receiver and is kept; `Ctor().apply {` is typed as Ctor.
+//   import    — the target is a class (a constructor call) and the caller's file
+//               explicitly imports a class of that name from another package.
 // Everything else is KEPT, including every case the pass cannot read or decide
 // (no build commit, blob missing, name not on the call line, a qualified call):
-// unknown = keep. Constructor links (target is a class) and static-import calls
-// are kept by construction.
+// unknown = keep. So constructor links and static-import calls of the owner stay.
 //
 // SOURCE OF TRUTH. Source is read from the graph's built_at_commit through one
 // `git cat-file --batch`, never the working tree, so a dirty or moved checkout
@@ -41,7 +43,7 @@
 //
 // CONTRACT (sync-graph.sh and tests/cross-lang-calls.test.mjs depend on it). The
 // first line of stdout is one of:
-//   exit 0  "CROSS-LANG-CALLS: OK - dropped <n> of <m> inferred Java/Kotlin call link(s) (anonymous <a>, private <p>, receiver <r>) (written|unchanged|dry run)"
+//   exit 0  "CROSS-LANG-CALLS: OK - dropped <n> of <m> inferred Java/Kotlin call link(s) (anonymous <a>, private <p>, receiver <r>, import <i>) (written|unchanged|dry run)"
 //   exit 0  "CROSS-LANG-CALLS: SKIPPED - <reason>"   nothing written
 //   exit 2  "CROSS-LANG-CALLS: ERROR - <reason>"     nothing written
 import { readFileSync } from 'node:fs';
@@ -53,6 +55,7 @@ import { blankCommentsAndStrings, parsePyJson, writeGraph } from './android-layo
 const extOf = (p) => { const m = /\.(java|kt)$/i.exec(String(p || '')); return m ? m[1].toLowerCase() : ''; };
 const lineNo = (loc) => { const m = /^L(\d+)/.exec(String(loc || '')); return m ? Number(m[1]) : 0; };
 const bareName = (label) => String(label || '').replace(/^\./, '').replace(/\(\)$/, '');
+const simple = (label) => bareName(label).split('.').pop().toLowerCase();
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const safeRel = (p) => typeof p === 'string' && p !== '' && !p.startsWith('/') && !/^[A-Za-z]:/.test(p)
   && !p.replace(/\\/g, '/').split('/').includes('..');
@@ -80,7 +83,7 @@ export function prune(graph, readBlob) {
   const nodes = Array.isArray(graph.nodes) ? graph.nodes : [];
   const byId = new Map(nodes.map((n) => [n && n.id, n]));
   const cands = new Set(candidates(graph));
-  const stats = { candidates: cands.size, anonymous: 0, private: 0, receiver: 0 };
+  const stats = { candidates: cands.size, anonymous: 0, private: 0, receiver: 0, import: 0 };
   if (!cands.size) return stats;
 
   const owner = new Map(); // member id -> class id
@@ -100,22 +103,27 @@ export function prune(graph, readBlob) {
     const sf = String(n.source_file || '');
     if (!classesByFile.has(sf)) classesByFile.set(sf, []);
     classesByFile.get(sf).push(n.id);
-    const k = bareName(n.label).toLowerCase();
+    const k = simple(n.label);
     if (!classesByName.has(k)) classesByName.set(k, []);
     classesByName.get(k).push(n.id);
   }
-  // simple name of a class id; a stub ancestor that is not a node uses its id tail
-  const nameOf = (id) => { const n = byId.get(id); return n ? bareName(n.label).toLowerCase() : String(id).split('_').pop(); };
+  // Simple name of a class id. An ancestor edge often ends at a stub node labelled
+  // with the qualified name (`com.x.SafeDialog`), or at no node at all (id tail).
+  const nameOf = (id) => { const n = byId.get(id); return n ? simple(n.label) : String(id).split('_').pop(); };
   const closure = new Map(); // class id -> Set of lowercased names of itself and every ancestor
   const namesUp = (id) => {
     if (closure.has(id)) return closure.get(id);
     const names = new Set();
     const seen = new Set([id]);
     const stack = [id];
+    const push = (p) => { if (!seen.has(p)) { seen.add(p); stack.push(p); } };
     while (stack.length) {
       const x = stack.pop();
-      names.add(nameOf(x));
-      for (const p of parents.get(x) || []) if (!seen.has(p)) { seen.add(p); stack.push(p); }
+      const k = nameOf(x);
+      names.add(k);
+      for (const p of parents.get(x) || []) push(p);
+      // a stub stands for the real class of that name: keep walking from it
+      for (const p of classesByName.get(k) || []) push(p);
     }
     closure.set(id, names);
     return names;
@@ -165,6 +173,11 @@ export function prune(graph, readBlob) {
     const t = byId.get(e.target);
     const name = bareName(t.label);
     if (t._callable_class && ANON.test(String(t.id))) { drop.add(e); stats.anonymous++; continue; }
+    if (t._callable_class) {
+      const src = String(e.source_file || (byId.get(e.source) || {}).source_file || '');
+      if (importsOtherClass(blanked(src), blanked(String(t.source_file)), name, lineNo(e.source_location))) { drop.add(e); stats.import++; }
+      continue;
+    }
     const cls = owner.get(t.id);
     if (!cls || !/^[A-Za-z_]\w*$/.test(name)) continue; // only class members with a plain name
     if (extOf(t.source_file) === 'java') {
@@ -181,6 +194,20 @@ export function prune(graph, readBlob) {
   }
   if (drop.size) graph[linkKey] = links.filter((e) => !drop.has(e));
   return stats;
+}
+
+// A constructor link to class `name` (package read from the target file) is wrong
+// when the caller explicitly imports a `name` from another package: a single-type
+// import shadows every other class of that name. A qualified `x.y.Name(` on the
+// call line keeps it, as does anything unreadable.
+function importsOtherClass(f, tf, name, l) {
+  if (!f || !tf || !/^[A-Za-z_]\w*$/.test(name)) return false;
+  const pkg = (/^\s*package\s+([\w.]+)/m.exec(tf.text) || [])[1];
+  if (!pkg) return false;
+  if (new RegExp(`\\.\\s*${esc(name)}\\s*(?:<[^;{}()]*>)?\\s*\\(`).test(lineText(f, l))) return false;
+  const rx = new RegExp(`^\\s*import\\s+([\\w.]+)\\.${esc(name)}\\s*;?\\s*$`, 'gm');
+  for (const m of f.text.replace(/\r/g, '').matchAll(rx)) if (m[1] !== pkg) return true;
+  return false;
 }
 
 function lineStarts(s) {
@@ -208,11 +235,22 @@ function unrelatedSelfCall(f, l, name, lang, owner, receivers, classUp) {
     const pre = line.slice(0, m.index);
     const q = /([\w)\]>?!@]+)\s*(?:\?\.|\.|::)\s*$/.exec(pre);
     if (q && !/^(?:this|super)(?:@\w+)?$/.test(q[1])) return false; // qualified by another receiver
+  }
+  if (receivers.has(owner)) return false; // an inherited member beats anything below
+  // Kotlin: a parameter or property of function type with this name
+  // (`private val nowMs: () -> Long`) is what an unqualified `name()` invokes.
+  if (lang === 'kt' && new RegExp(`\\b${esc(name)}\\s*:\\s*(?:suspend\\s*)?\\(`).test(f.text)) return true;
+  for (const m of occ) {
     if (lang === 'kt' && inScopeLambda(f, lineStart + m.index, (k) => k === owner || (classUp(k) || new Set()).has(owner))) return false;
   }
-  if (receivers.has(owner)) return false;
-  const imp = new RegExp(`^\\s*import\\s+(?:static\\s+)?[\\w.]+\\.(?:${esc(name)}|\\*)\\s*;?\\s*$`, 'm');
-  if (imp.test(f.text.replace(/\r/g, ''))) return false;
+  // An import of the name keeps the call only when it names the owner class
+  // (`import static a.Owner.name;`, Kotlin `import a.Owner.name`, `Owner.*`), or
+  // its file class OwnerKt; `import a.Other.name` brings in a different function.
+  const imp = new RegExp(`^\\s*import\\s+(?:static\\s+)?(?:[\\w.]+\\.)?(\\w+)\\.(?:${esc(name)}|\\*)\\s*;?\\s*$`, 'gm');
+  for (const m of f.text.replace(/\r/g, '').matchAll(imp)) {
+    const c = m[1].toLowerCase();
+    if (c === owner || c === `${owner}kt` || c === 'companion') return false;
+  }
   return true;
 }
 
@@ -293,9 +331,9 @@ function main(argv) {
   const readBlob = blobReader(buildDir, sha, rels);
   if (!readBlob) return skipped(`${buildDir} is not a git checkout holding ${sha.slice(0, 12)}`);
   const s = prune(graph, readBlob);
-  const dropped = s.anonymous + s.private + s.receiver;
+  const dropped = s.anonymous + s.private + s.receiver + s.import;
   const state = writeGraph(graphPath, text, graph, dryRun);
-  console.log(`CROSS-LANG-CALLS: OK - dropped ${dropped} of ${s.candidates} inferred Java/Kotlin call link(s) (anonymous ${s.anonymous}, private ${s.private}, receiver ${s.receiver}) (${state})`);
+  console.log(`CROSS-LANG-CALLS: OK - dropped ${dropped} of ${s.candidates} inferred Java/Kotlin call link(s) (anonymous ${s.anonymous}, private ${s.private}, receiver ${s.receiver}, import ${s.import}) (${state})`);
   return 0;
 }
 

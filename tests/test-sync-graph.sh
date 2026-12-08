@@ -1619,6 +1619,81 @@ else
   pass "innov427/non-android-repo-skips-the-pass"
 fi
 
+# ============================================ INNOV-486: CROSS-LANGUAGE CALLS ==
+# The cross-language call pass runs inside the sync, on the repo-side graph, before
+# the copy. Its own suite (test-cross-lang-calls.sh) owns what it drops; these
+# cases own the wiring: it runs on a Java+Kotlin graph WITHOUT res/layout, the
+# pruned graph is what gets published, a broken pass warns and still publishes,
+# and a Kotlin-only graph never calls it.
+STUBS_486="$TMPROOT/stubs-486"
+BROKEN_486="$TMPROOT/stubs-486-broken"
+mkdir -p "$STUBS_486" "$BROKEN_486"
+for d in "$STUBS_486" "$BROKEN_486"; do
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf 'for a in "$@"; do\n'
+    printf '  case "$a" in\n'
+    printf '    *label-guard.mjs|*android-layouts.mjs) exec %q "$@" ;;\n' "$REAL_NODE"
+    if [[ "$d" == "$STUBS_486" ]]; then
+      printf '    *cross-lang-calls.mjs) exec %q "$@" ;;\n' "$REAL_NODE"
+    else
+      printf '    *cross-lang-calls.mjs) echo "SyntaxError: nope"; exit 1 ;;\n'
+    fi
+    printf '  esac\n'
+    printf 'done\n'
+    printf 'exit 0\n'
+  } >"$d/node"
+  chmod +x "$d/node"
+  for prog in python python3; do cp "$STUBS/$prog" "$d/$prog"; done
+done
+
+mixed_box() { # -> box: a Java caller and a Kotlin anonymous object, committed, no layouts
+  local box r sha
+  box="$(new_sandbox)"
+  r="$box/repos/demorepo"
+  mkdir -p "$r/src/main/java/com/x"
+  printf 'class Caller {\n  void a() { new Runnable() { public void run() {} }; }\n}\n' >"$r/src/main/java/com/x/Caller.java"
+  printf 'class W {\n  fun f() {\n    val r = object : Runnable { override fun run() {} }\n  }\n}\n' >"$r/src/main/java/com/x/W.kt"
+  git_init_commit "$r" "init" >/dev/null 2>&1
+  sha="$(git -C "$r" rev-parse HEAD)"
+  printf '{\n  "nodes": [\n    {\n      "id": "caller_a",\n      "label": ".a()",\n      "source_file": "src/main/java/com/x/Caller.java",\n      "source_location": "L2"\n    },\n    {\n      "id": "w_f_object_runnable_l3",\n      "label": "Runnable",\n      "_callable": true,\n      "_callable_class": true,\n      "source_file": "src/main/java/com/x/W.kt",\n      "source_location": "L3"\n    }\n  ],\n  "links": [\n    {\n      "source": "caller_a",\n      "target": "w_f_object_runnable_l3",\n      "relation": "calls",\n      "confidence": "INFERRED",\n      "confidence_score": 0.85,\n      "source_file": "src/main/java/com/x/Caller.java",\n      "source_location": "L2"\n    }\n  ],\n  "built_at_commit": "%s"\n}\n' "$sha" \
+    >"$r/graphify-out/graph.json"
+  cp "$r/graphify-out/graph.json" "$box/graph.unpruned"
+  echo "$box"
+}
+
+box="$(mixed_box)"
+run_sync "$box" "$STUBS_486:$PATH" >/dev/null
+if grep -q '^CROSS-LANG-CALLS: OK - dropped 1 of 1 inferred Java/Kotlin call link(s) (anonymous 1' "$box/err.txt" \
+  && [[ -f "$box/$MIRROR_427" ]] && ! grep -q '"relation": "calls"' "$box/$MIRROR_427"; then
+  pass "innov486/mixed-graph-without-layouts-is-pruned-and-published"
+else
+  fail "innov486/mixed-graph-without-layouts-is-pruned-and-published" "stderr: [$(cat "$box/err.txt")]" \
+    "mirror: [$(cat "$box/$MIRROR_427" 2>/dev/null)]"
+fi
+assert_files_identical "innov486/repo-side-graph-is-pruned-too" \
+  "$box/repos/demorepo/graphify-out/graph.json" "$box/$MIRROR_427"
+
+box="$(mixed_box)"
+run_sync "$box" "$BROKEN_486:$PATH" >/dev/null
+if grep -q 'warn: the cross-language call pass did not complete for demorepo' "$box/err.txt" \
+  && ! grep -q 'CROSS-LANG-CALLS: OK' "$box/err.txt"; then
+  pass "innov486/broken-pass-warns"
+else
+  fail "innov486/broken-pass-warns" "stderr: [$(cat "$box/err.txt")]"
+fi
+assert_files_identical "innov486/broken-pass-still-publishes-the-graph-unchanged" \
+  "$box/graph.unpruned" "$box/$MIRROR_427"
+
+# Kotlin only (the layout box): the gate never calls the pass (negative control).
+box="$(layout_box)"
+run_sync "$box" "$BROKEN_486:$PATH" >/dev/null
+if grep -q 'CROSS-LANG-CALLS\|cross-language call pass' "$box/err.txt"; then
+  fail "innov486/single-language-graph-skips-the-pass" "stderr: [$(cat "$box/err.txt")]"
+else
+  pass "innov486/single-language-graph-skips-the-pass"
+fi
+
 # ================================================================= SUMMARY ==
 echo
 echo "$PASSED passed, $FAILED failed"

@@ -483,7 +483,7 @@ CROSS_LANG_CALLS="$SCRIPT_DIR/cross-lang-calls.mjs"
 
 cross_lang_calls() { # repo_root graph_path name
   local out="" rc=0 first=""
-  grep -q '"source_file": "[^"]*\.java"' "$2" 2>/dev/null && grep -q '"source_file": "[^"]*\.kt"' "$2" 2>/dev/null || return 0
+  grep -q '"source_file": *"[^"]*\.java"' "$2" 2>/dev/null && grep -q '"source_file": *"[^"]*\.kt"' "$2" 2>/dev/null || return 0
   out="$(node "$CROSS_LANG_CALLS" "$1" --graph "$2" 2>&1)" || rc=$?
   first="${out%%$'\n'*}"
   case "$first:$rc" in
