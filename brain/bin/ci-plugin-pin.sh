@@ -18,7 +18,8 @@
 # Prints one PLUGIN-PIN: line. CURRENT (pin is the newest release), PENDING (the
 # open PR already pins it), SKIPPED (a human closed our PR for this release unmerged;
 # a later release is proposed again), UPDATED (branch pushed, PR opened or edited; with
-# --dry-run, nothing pushed), REFUSED (exit 1: malformed pin, lookup or push failed).
+# --dry-run, nothing pushed), REFUSED (exit 1: malformed pin, lookup or push failed, or
+# a commit on the branch that changes more than the pin file, which a force-push would lose).
 set -uo pipefail
 
 PIN_FILE=.github/brain-plugin-ref
@@ -118,8 +119,12 @@ open=$("$GH" pr list --head "$BRANCH" --state open --json url,title,isCrossRepos
   refuse "could not list open PRs for $BRANCH"
 own=$(printf '%s\n' "$open" | awk -F'\t' '$2 == "false" { print; exit }')
 pr_url=$(printf '%s\n' "$own" | cut -f1)
-if [ -n "$pr_url" ] && origin_git fetch -q origin "refs/heads/$BRANCH" 2>/dev/null &&
-   [ "$(git -C "$vault" show "FETCH_HEAD:$PIN_FILE" 2>/dev/null | read_pin)" = "$new_sha" ]; then
+# The branch as we saw it: the push below is leased on exactly this commit (or on the
+# branch not existing), so nothing pushed after this look is ever overwritten.
+remote_head=""
+origin_git fetch -q origin "refs/heads/$BRANCH" 2>/dev/null && remote_head=$(git -C "$vault" rev-parse FETCH_HEAD)
+if [ -n "$pr_url" ] && [ -n "$remote_head" ] &&
+   [ "$(git -C "$vault" show "$remote_head:$PIN_FILE" 2>/dev/null | read_pin)" = "$new_sha" ]; then
   echo "PLUGIN-PIN: PENDING $new_tag - $pr_url"; exit 0
 fi
 # A human closing our PR unmerged skips that release (INNOV-490). gh's closed state
@@ -137,11 +142,32 @@ while IFS=$'\t' read -r n curl cross st; do
 done <<< "$(printf '%s\n' "$closed" | tr -d '\r')"
 
 base=${BASE:-$(git -C "$vault" rev-parse --abbrev-ref HEAD)}
+# A commit on the branch that changes anything but the pin file is a human's (INNOV-491):
+# the bot's branch is one pin-only commit on the base. Never force-push over it; say so
+# once per branch head on the open PR. A merge commit lists no files, so it counts too.
+if [ -n "$remote_head" ]; then
+  extra=""
+  for c in $(git -C "$vault" rev-list "HEAD..$remote_head"); do
+    [ "$(git -C "$vault" diff-tree --no-commit-id --name-only -r "$c")" = "$PIN_FILE" ] || extra="$extra ${c:0:12}"
+  done
+  if [ -n "$extra" ]; then
+    msg="$BRANCH has commit(s) that change more than $PIN_FILE:$extra. Not force-pushing $new_tag over them; land or drop them, then delete the branch or reset it to the pin commit."
+    if [ -n "$pr_url" ]; then
+      mark="<!-- brain-plugin-pin: refused ${remote_head:0:12} -->"
+      seen=$("$GH" pr view "$pr_url" --json comments --jq '.comments[].body') || refuse "$msg (could not read $pr_url)"
+      if ! printf '%s\n' "$seen" | grep -qF -- "$mark"; then
+        printf '%s\n\n%s\n' "PLUGIN-PIN: REFUSED - $msg" "$mark" > "$work/comment.md"
+        "$GH" pr comment "$pr_url" --body-file "$work/comment.md" >/dev/null || refuse "$msg (could not comment on $pr_url)"
+      fi
+    fi
+    refuse "$msg"
+  fi
+fi
 # The branch is rebuilt from the base each run, so the PR is always one commit.
 git -C "$vault" switch -q -C "$BRANCH" || refuse "could not create $BRANCH"
 printf '%s  # %s\n' "$new_sha" "$new_tag" > "$vault/$PIN_FILE"
 git -C "$vault" add -- "$PIN_FILE" && git -C "$vault" commit -q -m "$title" || refuse "could not commit $PIN_FILE"
-origin_git push -q --force origin "HEAD:refs/heads/$BRANCH" || refuse "push of $BRANCH failed"
+origin_git push -q --force-with-lease="refs/heads/$BRANCH:$remote_head" origin "HEAD:refs/heads/$BRANCH" || refuse "push of $BRANCH failed"
 if [ -n "$pr_url" ]; then
   "$GH" pr edit "$pr_url" --title "$title" --body-file "$work/body.md" >/dev/null || refuse "pushed $BRANCH but could not edit $pr_url"
 else
