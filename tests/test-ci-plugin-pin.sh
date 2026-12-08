@@ -197,6 +197,10 @@ case "$1 $2" in
     cp "$body" "$d/body"; echo "https://github.com/o/v/pull/$n"; exit 0 ;;
   "pr edit")
     printf '%s\tfalse\t%s\n' "$3" "$title" > "$d/open"; cp "$body" "$d/body"; exit 0 ;;
+  "pr comment")
+    cat "$body" >> "$d/comments"; printf '\n\036\n' >> "$d/comments"; exit 0 ;;
+  "pr view")
+    cat "$d/comments" 2>/dev/null; exit 0 ;;
 esac
 exit 1
 EOF
@@ -374,6 +378,44 @@ rm -f "$T/gh/log"
 out=$(pin); rc=$?
 assert_contains "after a skip: the next release is proposed" "$out" "PLUGIN-PIN: UPDATED brain--v0.9.0 -> brain--v0.10.3"
 assert_eq "after a skip: a new PR is opened" "1" "$(gh_count create)"
+reset_vault
+
+# --- 9. a human commit on the bot's branch is never force-pushed over (INNOV-491) --
+# The open PR's branch pins 0.10.3; a maintainer pushes a repos.json fix on top, then
+# 0.10.4 lands. The run must refuse, leave branch and PR alone, and say so on the PR.
+bot_head=$(git -C "$T/vault-origin.git" rev-parse brain-ci/plugin-pin)
+git -C "$V" fetch -q origin brain-ci/plugin-pin && git -C "$V" switch -q -C human FETCH_HEAD
+echo '{"repos":[]}' > "$V/repos.json"
+git -C "$V" add repos.json && git -C "$V" commit -qm "fix repos.json for the new release"
+git -C "$V" push -q origin HEAD:refs/heads/brain-ci/plugin-pin
+human_head=$(git -C "$V" rev-parse HEAD)
+reset_vault
+commit brain 6 "brain: fourth fix"
+git -C "$P" tag brain--v0.10.4; V0104=$(git -C "$P" rev-parse HEAD)
+git -C "$T/remotes/github.com/karch4162/agent-infra.git" fetch -q "$P" '+refs/tags/*:refs/tags/*' 'HEAD:refs/heads/main'
+rm -f "$T/gh/log" "$T/gh/comments"
+out=$(pin); rc=$?
+assert_eq "human commit: exit 1" "1" "$rc"
+assert_contains "human commit: REFUSED naming the branch" "$out" "PLUGIN-PIN: REFUSED - brain-ci/plugin-pin has"
+assert_contains "human commit: names the extra commit" "$out" "${human_head:0:12}"
+assert_not_contains "human commit: the bot's own commit is not listed" "$out" "${bot_head:0:12}"
+assert_eq "human commit: branch not force-pushed" "$human_head" "$(git -C "$T/vault-origin.git" rev-parse brain-ci/plugin-pin)"
+assert_eq "human commit: PR not edited, none created" "0 0" "$(gh_count edit) $(gh_count create)"
+assert_eq "human commit: one comment on the open PR" "1" "$(gh_count comment)"
+assert_contains "human commit: comment names the commit" "$(cat "$T/gh/comments" 2>/dev/null)" "${human_head:0:12}"
+reset_vault
+out=$(pin); rc=$?
+assert_eq "human commit, next run: still exit 1" "1" "$rc"
+assert_eq "human commit, next run: no repeat comment" "1" "$(gh_count comment)"
+reset_vault
+# Negative control: once the human commit is gone, the bot-only branch moves as before.
+git -C "$T/vault-origin.git" update-ref refs/heads/brain-ci/plugin-pin "$bot_head"
+rm -f "$T/gh/log"
+out=$(pin); rc=$?
+assert_eq "bot-only branch: exit 0" "0" "$rc"
+assert_contains "bot-only branch: UPDATED to the newest" "$out" "-> brain--v0.10.4"
+assert_eq "bot-only branch: pin moved" "$V0104  # brain--v0.10.4" "$(remote_pin)"
+assert_eq "bot-only branch: no comment" "0" "$(gh_count comment)"
 reset_vault
 
 echo
