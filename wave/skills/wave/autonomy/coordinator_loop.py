@@ -417,10 +417,11 @@ def settle(d):
             spec = (f"PR #{pr} conflicts with {BASE} after a sibling merged. Rebase this worktree on origin/{BASE}, "
                     "resolve conflicts, rerun /preflight, push with --force-with-lease, then send worker_done "
                     f"--outcome succeeded with PR #{pr} in the summary. Change nothing else.")
+            t0 = time.time()   # before the start: a fast park must not predate its own dispatch (INNOV-478)
             r = oj('orchestration', 'worker-start', '--run', RUN, '--terminal', handle, '--worktree', f"name:{v['slug']}", '--spec', spec)
             if r.get('dispatchId'):
                 v.update(status='running', rebased=True, task=r.get('taskId', v['task']), dispatch=r['dispatchId'],
-                         dispatchedAt=time.time())
+                         dispatchedAt=t0)
                 v.pop('turnEndAt', None)   # a new dispatch gets its own turn-end clock
             else:
                 v['status'], v['reason'] = 'held', 'CONFLICT; rebase redispatch failed'
