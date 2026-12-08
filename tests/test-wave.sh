@@ -743,6 +743,40 @@ assert_contains "boot-clickup/default-done" "$cfg" "WAVE_STATE_DONE='completed'"
 assert_eq "boot-clickup/lib-accepts" "0" "$(spawn_dry)"
 
 
+echo "--- 35. config.local.env: gitignored per-person keys win over config.env (INNOV-487) ---"
+new_sandbox "$JIRA_CONFIG"
+spawn_dry >/dev/null
+assert_contains "local/absent-unchanged" "$(cat "$BOX/out.txt")" "set the issue Validate"
+# BOM + CRLF: a Windows editor writes both; neither may leak into a value.
+printf '\xef\xbb\xbfWAVE_STATE_DONE='"'"'Local Done'"'"'\r\n' >"$BOX/.claude/wave/config.local.env"
+st="$(spawn_dry)"; out="$(cat "$BOX/out.txt")"
+assert_eq "local/override-exit-0" "0" "$st"
+assert_contains "local/override-wins" "$out" "set the issue Local Done."
+assert_not_contains "local/override-not-committed-value" "$out" "set the issue Validate"
+ign="$(git -C "$BOX" check-ignore .claude/wave/config.local.env)"
+assert_eq "local/excluded" ".claude/wave/config.local.env" "$ign"
+# A required key set only locally satisfies lib.sh's check.
+new_sandbox "$(printf '%s\n' "$JIRA_CONFIG" | grep -v '^WAVE_FILE_TO=')"
+st="$(spawn_dry)"
+assert_eq "local/missing-key-negative-control" "1" "$st"
+printf "WAVE_FILE_TO='Jira project LOCAL'\n" >"$BOX/.claude/wave/config.local.env"
+st="$(spawn_dry)"
+assert_eq "local/local-only-key-exit-0" "0" "$st"
+assert_contains "local/local-only-key-used" "$(cat "$BOX/out.txt")" "Jira project LOCAL"
+# A linked worktree has no copy of the gitignored file: it reads the main checkout's.
+WT487="$TMPROOT/wt487"
+git -C "$BOX" worktree add -q -b wt487 "$WT487"
+mkdir -p "$WT487/.claude/wave"; printf '%s\n' "$(printf '%s\n' "$JIRA_CONFIG" | grep -v '^WAVE_FILE_TO=')" >"$WT487/.claude/wave/config.env"
+st=0; (cd "$WT487" && DRY_RUN=1 bash "$WAVE/spawn.sh" ABC-7) >"$WT487/out.txt" 2>&1 || st=$?
+assert_eq "local/worktree-exit-0" "0" "$st"
+assert_contains "local/worktree-reads-main" "$(cat "$WT487/out.txt")" "Jira project LOCAL"
+# config.local.env alone is not a config.
+new_sandbox ""
+mkdir -p "$BOX/.claude/wave"; printf '%s\n' "$JIRA_CONFIG" >"$BOX/.claude/wave/config.local.env"
+st="$(spawn_dry)"
+assert_eq "local/alone-exit-1" "1" "$st"
+assert_contains "local/alone-names-config-env" "$(cat "$BOX/out.txt")" ".claude/wave/config.env"
+
 # --- coordinator sweep (INNOV-472): --resume with no walk.sh skips the walk and still
 # sweeps by the state file. Orca's PR view (stubbed open) is what the old sweep read, so
 # it removed nothing. Linux/macOS only: Windows python cannot exec the PATH stubs below,
