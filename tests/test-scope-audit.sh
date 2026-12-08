@@ -321,6 +321,99 @@ else
     "stdout: [$(cat "$AOUT")]"
 fi
 
+echo "--- C2. external-import nodes are not repo files (INNOV-488) ---"
+# graphify emits an imported package as a node whose source_file IS the package
+# specifier (= its label) and which has no source_location; real file nodes carry
+# a source_location or a label that differs from the path. Shapes copied from real
+# mirrors. `@playwright/test` hits the `test` segment of the denylist.
+ext_node() { printf '{"id":"%s","label":"%s","_origin":"ast","confidence":"EXTRACTED","file_type":"code","norm_label":"%s","source_file":"%s"}' "$1" "$2" "$2" "$2"; }
+file_node() { printf '{"id":"%s","label":"%s","_origin":"ast","file_type":"code","norm_label":"%s","source_file":"%s","source_location":"L1"}' "$1" "$2" "$2" "$2"; }
+
+printf '{"nodes":[%s,%s,%s,%s],"links":[]}\n' \
+  "$(file_node src_index src/index.ts)" "$(file_node services_index services/index.ts)" \
+  "$(ext_node test '@playwright/test')" "$(ext_node build 'foo/build')" >"$TMPROOT/c2-ext.json"
+status="$(run_audit --graph "$(to_native "$TMPROOT/c2-ext.json")" \
+  --repo-root "$(to_native "$REPO_A")" --name demo)"
+assert_eq "external-import/exit-0" "0" "$status" "output: [$(audit_all)]"
+assert_eq "external-import/verdict-OK" "OK" "$(audit_verdict)" "output: [$(audit_all)]"
+assert_contains "external-import/not-counted-as-a-file" "2 files" "$(audit_first_line)"
+
+# Negative control: real test files in the same graph are still refused, even
+# when their label equals their path (as JS file nodes' do).
+printf '{"nodes":[%s,%s,%s,%s,%s],"links":[]}\n' \
+  "$(file_node src_index src/index.ts)" "$(file_node services_index services/index.ts)" \
+  "$(ext_node test '@playwright/test')" "$(file_node t_login tests/login.ts)" \
+  "$(file_node s_cart src/cart.spec.ts)" >"$TMPROOT/c2-mixed.json"
+status="$(run_audit --graph "$(to_native "$TMPROOT/c2-mixed.json")" \
+  --repo-root "$(to_native "$REPO_A")" --name demo)"
+assert_eq "external-import/real-tests-still-exit-1" "1" "$status" "output: [$(audit_all)]"
+assert_eq "external-import/real-tests-verdict" "OUT-OF-SCOPE" "$(audit_verdict)" "output: [$(audit_all)]"
+assert_contains "external-import/names-tests-dir-file" "tests/login.ts" "$(audit_all)"
+assert_contains "external-import/names-spec-file" "src/cart.spec.ts" "$(audit_all)"
+assert_contains "external-import/counts-only-real-files" "2 file(s) out of scope" "$(audit_first_line)"
+assert_not_contains "external-import/package-not-listed" "@playwright/test" "$(audit_all)"
+
+# A file node in the external shape (label == path, no source_location) is still
+# a file: the extension keeps it audited, so the shape is not a bypass.
+printf '{"nodes":[%s,%s,%s],"links":[]}\n' \
+  "$(file_node src_index src/index.ts)" "$(file_node services_index services/index.ts)" \
+  "$(ext_node t_login tests/login.ts)" >"$TMPROOT/c2-bypass.json"
+status="$(run_audit --graph "$(to_native "$TMPROOT/c2-bypass.json")" \
+  --repo-root "$(to_native "$REPO_A")" --name demo)"
+assert_eq "external-import/file-shaped-node-still-refused" "OUT-OF-SCOPE" "$(audit_verdict)" "output: [$(audit_all)]"
+assert_contains "external-import/names-file-shaped-node" "tests/login.ts" "$(audit_all)"
+
+# An extensionless real file in that shape is caught by existing in the checkout.
+REPO_DF="$TMPROOT/repoDF"
+make_repo "$REPO_DF" src services
+printf 'FROM node:20\n' >"$REPO_DF/Dockerfile"
+printf '{"nodes":[%s,%s,%s],"links":[]}\n' \
+  "$(file_node src_index src/index.ts)" "$(file_node services_index services/index.ts)" \
+  "$(ext_node dockerfile Dockerfile)" >"$TMPROOT/c2-dockerfile.json"
+status="$(run_audit --graph "$(to_native "$TMPROOT/c2-dockerfile.json")" \
+  --repo-root "$(to_native "$REPO_DF")" --name demo)"
+assert_eq "external-import/extensionless-repo-file-still-refused" "OUT-OF-SCOPE" "$(audit_verdict)" "output: [$(audit_all)]"
+assert_contains "external-import/names-dockerfile" "Dockerfile" "$(audit_all)"
+# Without --repo-root there is no checkout to tell them apart, so nothing is skipped.
+run_audit --graph "$(to_native "$TMPROOT/c2-dockerfile.json")" --name demo >/dev/null
+assert_eq "external-import/no-repo-root-skips-nothing" "OUT-OF-SCOPE" "$(audit_verdict)" "output: [$(audit_all)]"
+
+# A relative or absolute path in that shape is a path, not a package: audited,
+# never skipped (and never statted outside --repo-root).
+for p in ../tests/escape ./tests/local /abs/tests/x; do
+  printf '{"nodes":[%s,%s,%s],"links":[]}\n' \
+    "$(file_node src_index src/index.ts)" "$(file_node services_index services/index.ts)" \
+    "$(ext_node rel "$p")" >"$TMPROOT/c2-rel.json"
+  run_audit --graph "$(to_native "$TMPROOT/c2-rel.json")" \
+    --repo-root "$(to_native "$REPO_A")" --name demo >/dev/null
+  assert_eq "external-import/path-not-package:$p" "OUT-OF-SCOPE" "$(audit_verdict)" "output: [$(audit_all)]"
+done
+
+# A path stat cannot handle (NUL byte) is audited, and the audit still emits a verdict.
+printf '{"nodes":[%s,%s,{"id":"nul","label":"tests/a\\u0000b","source_file":"tests/a\\u0000b"}],"links":[]}\n' \
+  "$(file_node src_index src/index.ts)" "$(file_node services_index services/index.ts)" >"$TMPROOT/c2-nul.json"
+status="$(run_audit --graph "$(to_native "$TMPROOT/c2-nul.json")" \
+  --repo-root "$(to_native "$REPO_A")" --name demo)"
+assert_eq "external-import/stat-error-exit-1" "1" "$status" "output: [$(audit_all)]"
+assert_eq "external-import/stat-error-still-audited" "OUT-OF-SCOPE" "$(audit_verdict)" "output: [$(audit_all)]"
+
+# Direction (b): an external specifier shaped like a top-level dir must not make
+# that dir look present. `services/` has no real node here, so it is missing.
+printf '{"nodes":[%s,%s],"links":[]}\n' \
+  "$(file_node src_index src/index.ts)" "$(ext_node svc 'services/client')" >"$TMPROOT/c2-mask.json"
+status="$(run_audit --graph "$(to_native "$TMPROOT/c2-mask.json")" \
+  --repo-root "$(to_native "$REPO_A")" --name demo)"
+assert_eq "external-import/does-not-mask-missing-root" "MISSING-ROOTS" "$(audit_verdict)" "output: [$(audit_all)]"
+assert_contains "external-import/names-masked-root" "services/" "$(audit_all)"
+
+# Same, with a DIRECTORY at that path in the checkout: only a file there makes the
+# node a repo file, so services/ must still read missing.
+REPO_DIR="$TMPROOT/repoDir"
+make_repo "$REPO_DIR" src services/client
+status="$(run_audit --graph "$(to_native "$TMPROOT/c2-mask.json")" \
+  --repo-root "$(to_native "$REPO_DIR")" --name demo)"
+assert_eq "external-import/dir-collision-does-not-mask" "MISSING-ROOTS" "$(audit_verdict)" "output: [$(audit_all)]"
+
 echo "--- D. direction (b): source-bearing dirs with ZERO nodes ---"
 # INNOV-268's core claim: this is the finding a human cannot spot unaided.
 

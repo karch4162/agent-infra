@@ -79,7 +79,7 @@
 // it actively tells you to stop looking. "OK" here means both directions ran.
 // Omitting --repo-root therefore yields SKIPPED, not OK — direction (b) did not run.
 
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { carveMatcher } from './lib/graphifyignore.mjs';
 
@@ -250,6 +250,40 @@ function nodeFile(n) {
   return String(raw).replace(/\\/g, '/').split('#')[0].trim();
 }
 
+// An imported package (`@playwright/test`, `sonner`) becomes a node whose
+// source_file is the specifier itself: it equals the label and has no
+// source_location. Real file nodes carry a source_location or a label that
+// differs from the path (INNOV-488). It names no repo file, so neither direction
+// counts it. A file in this shape must never escape, so anything with a file
+// extension is still audited (a dotted package like `chart.js` stays counted, as
+// before), and so is any path that is a file in the checkout (`Dockerfile`). A
+// directory there does not count: `services/client/` existing must not let the
+// import `services/client` mark `services` present.
+function isExternalImport(n, f) {
+  return (
+    !n.source_location &&
+    f === String(n.label ?? '').replace(/\\/g, '/').trim() &&
+    !/\.[A-Za-z0-9]+$/.test(f.split('/').pop()) &&
+    // a package specifier is never relative or absolute: those are paths, audited
+    // as files, and never statted outside the repo root
+    !/^(\/|[A-Za-z]:)|(^|\/)\.\.?(\/|$)/.test(f) &&
+    // without a checkout there is no way to tell `Dockerfile` from a package, so
+    // nothing is skipped (sync-graph always passes --repo-root)
+    !!repoRootAbs &&
+    !isRepoFileOrUnknown(f)
+  );
+}
+
+// A stat that errors (NUL in the path, EACCES) cannot prove "not a file", so the
+// node is audited rather than skipped — and the audit never crashes before a verdict.
+function isRepoFileOrUnknown(f) {
+  try {
+    return !!statSync(join(repoRootAbs, relToRepo(f)), { throwIfNoEntry: false })?.isFile();
+  } catch {
+    return true;
+  }
+}
+
 // Graph paths may be repo-relative or absolute; both must reduce to the same
 // repo-relative form or direction (b)'s per-directory counting is meaningless.
 function relToRepo(f) {
@@ -268,7 +302,7 @@ let badNodes = 0;
 
 for (const n of nodes) {
   const raw = nodeFile(n);
-  if (!raw) continue;
+  if (!raw || isExternalImport(n, raw)) continue;
   const f = relToRepo(raw);
   files.add(f);
   prefixes.add(f.split('/').slice(0, 2).join('/'));
