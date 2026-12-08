@@ -7,7 +7,8 @@
 # credential. This workflow does the bookkeeping instead. Daily, it finds the newest
 # brain--vX.Y.Z tag on the plugin repo and keeps ONE open PR on brain-ci/plugin-pin
 # that moves the pin there, with the releases and brain/ commit subjects in between.
-# A later release updates that PR in place. Nothing here merges: a human reviews and
+# A later release updates that PR in place. Close the PR unmerged to skip that
+# release; the next one opens a new PR. Nothing here merges: a human reviews and
 # merges the PR, and the mirror job's auto-merge gate refuses any path outside
 # graphify/, this one included.
 #

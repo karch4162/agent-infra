@@ -172,6 +172,8 @@ git -C "$V" remote add origin "$T/vault-origin.git"
 
 # Fake gh: our one open PR at most, kept in $T/gh/open as "<url>\tfalse\t<title>".
 # $T/gh/fork holds a fork PR from a same-named branch (isCrossRepository true), listed first.
+# --state closed lists $T/gh/closed as "<number>\t<url>\t<isCrossRepository>\t<CLOSED|MERGED>"
+# (gh's closed state includes merged PRs).
 mkdir -p "$T/bin" "$T/gh"
 cat > "$T/bin/gh" <<'EOF'
 #!/usr/bin/env bash
@@ -184,7 +186,11 @@ done
 case "$1 $2" in
   "pr list")
     [[ -f "$d/fail-list" ]] && exit 1
-    cat "$d/fork" "$d/open" 2>/dev/null; exit 0 ;;
+    case " $* " in
+      *" --state closed "*) [[ -f "$d/fail-closed" ]] && exit 1; cat "$d/closed" 2>/dev/null ;;
+      *) cat "$d/fork" "$d/open" 2>/dev/null ;;
+    esac
+    exit 0 ;;
   "pr create")
     n=$(( $(cat "$d/n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$d/n"
     printf 'https://github.com/o/v/pull/%s\tfalse\t%s\n' "$n" "$title" > "$d/open"
@@ -312,6 +318,62 @@ out=$(pin); rc=$?
 rm -f "$T/gh/fail-list"
 assert_eq "failed PR lookup: exit 1" "1" "$rc"
 assert_eq "failed PR lookup: branch not pushed" "$before" "$(git -C "$T/vault-origin.git" rev-parse brain-ci/plugin-pin)"
+reset_vault
+
+# --- 8. a PR a human closed unmerged skips that release, never the next (INNOV-490) --
+# The vault is at 0.9.0, the newest release is 0.10.2 and no PR is open. A closed PR's
+# release is read from its frozen head (refs/pull/<n>/head), never from its title.
+pull_ref() {  # <n> <pinned sha>: a PR head on the vault's origin pinning that commit
+  git -C "$V" switch -q -C "pr$1"
+  printf '%s  # pr%s\n' "$2" "$1" > "$V/.github/brain-plugin-ref"
+  git -C "$V" commit -qam "pr$1" && git -C "$V" push -q --force origin "HEAD:refs/pull/$1/head"
+  reset_vault
+}
+rm -f "$T/gh/open" "$T/gh/fork" "$T/gh/log"
+pull_ref 7 "$V0102"
+pull_ref 8 "$V0102"
+pull_ref 9 "$V0101"
+# A fork's closed PR and a merged PR at 0.10.2 never count as a skip.
+printf '8\thttps://github.com/o/v/pull/8\ttrue\tCLOSED\n7\thttps://github.com/o/v/pull/7\tfalse\tMERGED\n' > "$T/gh/closed"
+before=$(git -C "$T/vault-origin.git" rev-parse brain-ci/plugin-pin)
+out=$(pin); rc=$?
+assert_eq "merged or fork PR: exit 0" "0" "$rc"
+assert_contains "merged or fork PR: not a skip, the release is proposed" "$out" "PLUGIN-PIN: UPDATED brain--v0.9.0 -> brain--v0.10.2"
+reset_vault
+# Our own PR at 0.10.2, closed unmerged: 0.10.2 is skipped, nothing pushed or opened.
+# An older closed PR (0.10.1) is listed after it and must not matter.
+printf '9\thttps://github.com/o/v/pull/9\tfalse\tCLOSED\n7\thttps://github.com/o/v/pull/7\tfalse\tCLOSED\n' > "$T/gh/closed"
+rm -f "$T/gh/open" "$T/gh/log"
+before=$(git -C "$T/vault-origin.git" rev-parse brain-ci/plugin-pin)
+out=$(pin); rc=$?
+assert_eq "closed PR at newest: exit 0" "0" "$rc"
+assert_contains "closed PR at newest: SKIPPED naming that PR" "$out" "PLUGIN-PIN: SKIPPED brain--v0.10.2 - https://github.com/o/v/pull/7"
+assert_eq "closed PR at newest: branch not pushed" "$before" "$(git -C "$T/vault-origin.git" rev-parse brain-ci/plugin-pin)"
+assert_eq "closed PR at newest: no PR created or edited" "0 0" "$(gh_count create) $(gh_count edit)"
+reset_vault
+# Only a closed PR at an older release (0.10.1): the newest is still proposed.
+printf '9\thttps://github.com/o/v/pull/9\tfalse\tCLOSED\n' > "$T/gh/closed"
+out=$(pin); rc=$?
+assert_contains "closed PR at an older release: the newer one is proposed" "$out" "PLUGIN-PIN: UPDATED brain--v0.9.0 -> brain--v0.10.2"
+reset_vault
+# A failed closed-PR lookup fails closed: nothing pushed.
+printf '7\thttps://github.com/o/v/pull/7\tfalse\tCLOSED\n' > "$T/gh/closed"
+rm -f "$T/gh/open"
+before=$(git -C "$T/vault-origin.git" rev-parse brain-ci/plugin-pin)
+touch "$T/gh/fail-closed"
+out=$(pin); rc=$?
+rm -f "$T/gh/fail-closed"
+assert_eq "failed closed-PR lookup: exit 1" "1" "$rc"
+assert_eq "failed closed-PR lookup: branch not pushed" "$before" "$(git -C "$T/vault-origin.git" rev-parse brain-ci/plugin-pin)"
+reset_vault
+# A newer release after the skip opens a new PR.
+commit brain 5 "brain: third fix"
+git -C "$P" tag brain--v0.10.3
+git -C "$T/remotes/github.com/karch4162/agent-infra.git" fetch -q "$P" '+refs/tags/*:refs/tags/*' 'HEAD:refs/heads/main'
+rm -f "$T/gh/log"
+out=$(pin); rc=$?
+assert_contains "after a skip: the next release is proposed" "$out" "PLUGIN-PIN: UPDATED brain--v0.9.0 -> brain--v0.10.3"
+assert_eq "after a skip: a new PR is opened" "1" "$(gh_count create)"
 reset_vault
 
 echo
