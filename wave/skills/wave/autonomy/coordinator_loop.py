@@ -214,6 +214,7 @@ CONFLICT_STOPPED = 'CONFLICT; not redispatched while STOP exists'
 def stop_recorded(k):
     # the worker's phrase alone is not proof, and neither is STOP still existing at poll time
     # (INNOV-478): worker_step_commit records the STOP line in the run's status.json as it parks
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]*', k or ''): return ''   # one path component, as worker_step_commit
     try:
         p = os.path.join(MAIN, '.claude', 'wave', 'runs', k.lower(), 'status.json')
         return json.load(open(p, encoding='utf-8-sig')).get('stopped') or ''
