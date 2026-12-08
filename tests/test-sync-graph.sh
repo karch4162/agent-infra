@@ -1633,7 +1633,7 @@ for d in "$STUBS_486" "$BROKEN_486"; do
     printf '#!/usr/bin/env bash\n'
     printf 'for a in "$@"; do\n'
     printf '  case "$a" in\n'
-    printf '    *label-guard.mjs|*android-layouts.mjs) exec %q "$@" ;;\n' "$REAL_NODE"
+    printf '    -e|*label-guard.mjs|*android-layouts.mjs) exec %q "$@" ;;\n' "$REAL_NODE"
     if [[ "$d" == "$STUBS_486" ]]; then
       printf '    *cross-lang-calls.mjs) exec %q "$@" ;;\n' "$REAL_NODE"
     else
@@ -1684,6 +1684,32 @@ else
 fi
 assert_files_identical "innov486/broken-pass-still-publishes-the-graph-unchanged" \
   "$box/graph.unpruned" "$box/$MIRROR_427"
+
+# brain-inputs.json pins graphHash to graphify's bytes. When the pass changed the
+# graph, the record moves to the pruned bytes (repo side and mirror), or graph
+# status would read stale forever. A record that was already stale is left alone.
+sha_of() { "$REAL_NODE" -e 'process.stdout.write(require("crypto").createHash("sha256").update(require("fs").readFileSync(process.argv[1])).digest("hex"))' "$1"; }
+hash_of_record() { "$REAL_NODE" -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).graphHash))' "$1"; }
+box="$(mixed_box)"
+printf '{\n  "version": 1,\n  "graphHash": "%s"\n}\n' "$(sha_of "$box/graph.unpruned")" >"$box/repos/demorepo/graphify-out/brain-inputs.json"
+run_sync "$box" "$STUBS_486:$PATH" >/dev/null
+want="$(sha_of "$box/repos/demorepo/graphify-out/graph.json")"
+if [[ "$(hash_of_record "$box/repos/demorepo/graphify-out/brain-inputs.json")" == "$want" \
+  && "$(hash_of_record "$box/vault/graphify/demorepo/brain-inputs.json" 2>/dev/null)" == "$want" \
+  && "$want" != "$(sha_of "$box/graph.unpruned")" ]]; then
+  pass "innov486/graph-hash-follows-the-pass"
+else
+  fail "innov486/graph-hash-follows-the-pass" "stderr: [$(cat "$box/err.txt")]" \
+    "record: [$(cat "$box/repos/demorepo/graphify-out/brain-inputs.json")]"
+fi
+box="$(mixed_box)"
+printf '{\n  "version": 1,\n  "graphHash": "stale"\n}\n' >"$box/repos/demorepo/graphify-out/brain-inputs.json"
+run_sync "$box" "$STUBS_486:$PATH" >/dev/null
+if [[ "$(hash_of_record "$box/repos/demorepo/graphify-out/brain-inputs.json")" == "stale" ]]; then
+  pass "innov486/an-already-stale-record-is-not-rewritten"
+else
+  fail "innov486/an-already-stale-record-is-not-rewritten" "record: [$(cat "$box/repos/demorepo/graphify-out/brain-inputs.json")]"
+fi
 
 # Kotlin only (the layout box): the gate never calls the pass (negative control).
 box="$(layout_box)"

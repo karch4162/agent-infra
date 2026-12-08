@@ -499,6 +499,31 @@ cross_lang_calls() { # repo_root graph_path name
   return 0
 }
 
+# brain-inputs.json (graph-inputs.mjs recordGraph) pins graphHash to the bytes
+# graphify wrote, and graphStatus reads any other bytes as stale. The passes above
+# are part of the build, so when THEY changed the graph the record is moved to the
+# post-pass bytes. Only then: a record that already disagreed with the pre-pass
+# graph is real staleness and is left for graphStatus to report.
+graph_sha256() { # file -> hex, or empty when node cannot answer
+  node -e 'process.stdout.write(require("crypto").createHash("sha256").update(require("fs").readFileSync(process.argv[1])).digest("hex"))' "$1" 2>/dev/null || true
+}
+rerecord_graph_hash() { # graphify-out dir, pre-pass hash
+  local post=""
+  [[ -f "$1/brain-inputs.json" && -n "$2" ]] || return 0
+  post="$(graph_sha256 "$1/graph.json")"
+  [[ -n "$post" && "$post" != "$2" ]] || return 0
+  node -e '
+    const fs = require("fs"), [file, pre, post] = process.argv.slice(1);
+    const r = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (r.graphHash !== pre) process.exit(0);
+    r.graphHash = post;
+    const tmp = file + "." + process.pid + ".tmp";
+    fs.writeFileSync(tmp, JSON.stringify(r, null, 2) + "\n", { flag: "wx" });
+    fs.renameSync(tmp, file);
+  ' "$1/brain-inputs.json" "$2" "$post" 2>/dev/null || echo "warn: could not re-record graphHash in $1/brain-inputs.json after the post-build passes; graph status will read stale until the next graph build." >&2
+  return 0
+}
+
 # --- THE PROVENANCE GATE (INNOV-353) ----------------------------------------
 # provenance_check and the reference-branch map live in lib/provenance.sh (the
 # rationale is there too), shared with doctor's check-mirror-source.sh --behind.
@@ -577,8 +602,10 @@ for repo in "${repos[@]}"; do
   # and a graphify rebuild that only dropped the layout nodes reads up-to-date.
   # android_layouts itself refuses to run when the checkout is not at the graph's
   # built_at_commit, so a graph is never augmented from a tree it was not built from.
+  pre_pass_hash="$(graph_sha256 "$src/graph.json")"
   android_layouts "$repo" "$src/graph.json" "$name"
   cross_lang_calls "$repo" "$src/graph.json" "$name"
+  rerecord_graph_hash "$src" "$pre_pass_hash"
   if [[ -f "$dst/graph.json" ]] && cmp -s "$src/graph.json" "$dst/graph.json"; then
     echo "up-to-date: $name"
     continue

@@ -32,8 +32,10 @@
 // unknown = keep. So constructor links and static-import calls of the owner stay.
 //
 // SOURCE OF TRUTH. Source is read from the graph's built_at_commit through one
-// `git cat-file --batch`, never the working tree, so a dirty or moved checkout
-// cannot skew the result. Blob paths must be repo-relative with no `..`.
+// `git cat-file --batch`, never the working tree, so a moved checkout cannot skew
+// the result; a file the working tree changed against that commit is not judged
+// (a local build read the edited file), so its links are kept. Blob paths must be
+// repo-relative, with no `..` and no control characters.
 //
 // IDEMPOTENT and BYTE-PRESERVING: a second run drops nothing; the graph is
 // written back in graphify's own JSON format (writeGraph, android-layouts.mjs).
@@ -57,7 +59,9 @@ const lineNo = (loc) => { const m = /^L(\d+)/.exec(String(loc || '')); return m 
 const bareName = (label) => String(label || '').replace(/^\./, '').replace(/\(\)$/, '');
 const simple = (label) => bareName(label).split('.').pop().toLowerCase();
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const safeRel = (p) => typeof p === 'string' && p !== '' && !p.startsWith('/') && !/^[A-Za-z]:/.test(p)
+// Repo-relative only. No control characters: the path is one line of the
+// newline-delimited `git cat-file --batch` input, so `\n` would inject a request.
+const safeRel = (p) => typeof p === 'string' && p !== '' && !/[\x00-\x1f\x7f]/.test(p) && !p.startsWith('/') && !/^[A-Za-z]:/.test(p)
   && !p.replace(/\\/g, '/').split('/').includes('..');
 const ANON = /_object_[a-z0-9_]+_l\d+$/;
 // A `{` whose lambda gives the call an implicit receiver. `Ctor(...).apply {` types
@@ -293,13 +297,19 @@ function inScopeLambda(f, at, related) {
   return false;
 }
 
-// One `git cat-file --batch` over every blob the pass may read.
+// One `git cat-file --batch` over every blob the pass may read. A file that differs
+// from the build commit in the working tree is not read at all: a local build reads
+// the working tree, so its graph lines may follow the edited file, not the blob, and
+// neither side can be trusted to judge the other. Its links are kept.
 function blobReader(buildDir, sha, rels) {
   const git = (args, input) => spawnSync('git', ['-C', buildDir, ...args], { input, maxBuffer: 1 << 30 });
   const pre = git(['rev-parse', '--show-prefix']);
   if (pre.status !== 0) return null;
   const prefix = pre.stdout.toString().trim();
-  const list = [...rels].filter(safeRel);
+  const dirty = git(['diff', '--name-only', '--relative', '-z', sha, '--', '.']);
+  if (dirty.status !== 0) return null;
+  const changed = new Set(dirty.stdout.toString('utf8').split('\0').filter(Boolean));
+  const list = [...rels].filter((r) => safeRel(r) && !changed.has(r.replace(/\\/g, '/')));
   const out = git(['cat-file', '--batch'], list.map((r) => `${sha}:${prefix}${r.replace(/\\/g, '/')}\n`).join(''));
   if (out.status !== 0) return null;
   const buf = out.stdout;

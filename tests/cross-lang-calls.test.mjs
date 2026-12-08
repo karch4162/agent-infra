@@ -293,7 +293,7 @@ test('unreadable source keeps every link it would need to read', () => {
 });
 
 test('paths outside the checkout are never read and their links are kept', () => {
-  for (const bad of ['/etc/passwd', 'C:/Windows/x.kt', '../outside/Dialog.kt', 'app/../../x.kt']) {
+  for (const bad of ['/etc/passwd', 'C:/Windows/x.kt', '../outside/Dialog.kt', 'app/../../x.kt', `${P}/Dialog.kt\nHEAD:secret.kt`]) {
     const g = graph();
     for (const e of g.links) if (e._case === 'drop:receiver-own-findViewById') e.source_file = bad;
     for (const nd of g.nodes) if (nd.id === 'dialog_a') nd.source_file = bad;
@@ -332,14 +332,16 @@ function repo() {
 }
 const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8' });
 
-test('CLI: reads the build commit (not a dirty tree), writes only removals, then is unchanged', () => {
+test('CLI: reads the build commit, skips files dirty against it, writes only removals, then is unchanged', () => {
   const { root, build, gp } = repo();
   try {
-    // A dirty working tree must not change the answer: qualify the call on disk.
+    // A file edited after the build is not judged from either version: its three
+    // receiver drops (Dialog.kt lines 3, 5, 11) are kept. The private rule reads
+    // the target file (Base.java, clean), so line 4 still drops.
     writeFileSync(join(build, P, 'Dialog.kt'), SRC[`${P}/Dialog.kt`].replace('fun a() { findViewById', 'fun a() { x.findViewById'));
     const before = readFileSync(gp, 'utf8');
     const dry = run(build, '--dry-run');
-    assert.match(dry.stdout, /^CROSS-LANG-CALLS: OK - dropped 12 of 32 inferred Java\/Kotlin call link\(s\) \(anonymous 1, private 1, receiver 9, import 1\) \(dry run\)/);
+    assert.match(dry.stdout, /^CROSS-LANG-CALLS: OK - dropped 9 of 32 inferred Java\/Kotlin call link\(s\) \(anonymous 1, private 1, receiver 6, import 1\) \(dry run\)/);
     assert.equal(readFileSync(gp, 'utf8'), before, 'dry run wrote');
     const r = run(build);
     assert.equal(r.status, 0, r.stdout + r.stderr);
@@ -351,7 +353,7 @@ test('CLI: reads the build commit (not a dirty tree), writes only removals, then
     for (const line of after.split('\n')) { while (i < old.length && old[i] !== line) i++; assert.ok(i < old.length, `added line: ${line}`); i++; }
     assert.match(after, /"confidence_score": 1\.0/, 'floats keep their Python form');
     const again = run(build);
-    assert.match(again.stdout, /^CROSS-LANG-CALLS: OK - dropped 0 of 20 .*\(unchanged\)$/m);
+    assert.match(again.stdout, /^CROSS-LANG-CALLS: OK - dropped 0 of 23 .*\(unchanged\)$/m);
     assert.equal(readFileSync(gp, 'utf8'), after);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
