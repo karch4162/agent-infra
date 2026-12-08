@@ -325,19 +325,32 @@ class TurnEndEscalation(unittest.TestCase):
         self.assertEqual(v["status"], "merged")
 
     def test_worker_ended_by_stop_is_held_as_stopped_not_failed(self):
-        # INNOV-454: a worker that ended at a step boundary on STOP is parked on purpose
+        # INNOV-454/478: a worker that ended at a step boundary on STOP is parked on purpose. The
+        # proof is the record worker_step_commit wrote in the run's status.json, not the worker's
+        # phrase and not whether STOP still exists when the coordinator polls.
         line = "stopped by STOP after step implement; branch wave/abc-7 NOT pushed (no remote)"
-        control = Path(tempfile.mkdtemp())
-        os.environ["WAVE_CONTROL_DIR"] = str(control)
-        v = self.send("worker_done", "ABC-7: " + line, outcome="failed")   # no STOP file: the phrase is not proof
-        self.assertEqual(v["reason"], "worker failed: ABC-7: " + line)
-        (control / "STOP").write_text("", encoding="utf-8")
-        self.d = {"issues": {"ABC-7": issue(status="running", pr=None)}}
-        v = self.send("worker_done", "ABC-7: " + line, outcome="failed")
-        self.assertEqual((v["status"], v["reason"], v["pr"]), ("held", line, None))   # a failed push stays visible
-        self.d = {"issues": {"ABC-7": issue(status="running", pr=None)}}
-        v = self.send("worker_done", "NO PR - review NO after 2 rounds", outcome="failed")
-        self.assertEqual(v["reason"], "worker failed: NO PR - review NO after 2 rounds")
+        main = Path(tempfile.mkdtemp())
+        mp = mock.patch.object(cl, "MAIN", str(main)); mp.start(); self.addCleanup(mp.stop)
+        moves = []
+        tp = mock.patch.object(cl, "track", lambda k, status=None, comment=None: moves.append(status))
+        tp.start(); self.addCleanup(tp.stop)
+        with mock.patch.object(cl, "stop_present", lambda: True):   # STOP still there, but no record
+            v = self.send("worker_done", "ABC-7: " + line, outcome="failed")
+        self.assertEqual(v["reason"], "worker failed: ABC-7: " + line)   # negative control: rewound as before
+        self.assertEqual(moves, [None])   # WAVE_STATE_HELD is unset in this env; the reason decides the move
+        run = main / ".claude" / "wave" / "runs" / "abc-7"
+        run.mkdir(parents=True)
+        (run / "status.json").write_text("﻿" + json.dumps({"stopped": line}), encoding="utf-8")
+        os.environ["WAVE_STATE_HELD"] = "To Do"
+        for body in ("ABC-7: " + line, "NO PR - review NO after 2 rounds"):
+            self.d = {"issues": {"ABC-7": issue(status="running", pr=None)}}
+            moves.clear()
+            with mock.patch.object(cl, "stop_present", lambda: False):   # STOP deleted before consume
+                v = self.send("worker_done", body, outcome="failed")
+            if "STOP" in body:   # held with the recorded line (a failed push stays visible), no status move
+                self.assertEqual((v["status"], v["reason"], v["pr"], moves), ("held", line, None, [None]))
+            else:   # a record without the worker saying it stopped is a stale one: the failure stands
+                self.assertEqual((v["reason"], moves), ("worker failed: " + body, ["To Do"]))
 
     def test_worker_no_longer_live_is_held(self):
         self.liveness = "exited"

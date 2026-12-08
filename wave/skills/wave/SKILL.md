@@ -319,7 +319,8 @@ right before the PR) commits it, sees `STOP`, pushes the branch and prints
 `STOP: stopped by STOP after step <name>; branch <branch> pushed`. The worker posts that on
 the ticket, opens no PR, leaves the ticket In Progress and ends; a supervised one sends
 `worker_done --outcome failed` with that line. The coordinator and the tick hold it with that
-line as the reason (it says whether the push landed), comment only, no status move; the
+line as the reason, proven by the `stopped` record the step command wrote in the run's
+`status.json`, not by `STOP` still existing (INNOV-478) (it says whether the push landed), comment only, no status move; the
 worktree is kept. A non-default control folder (`WAVE_CONTROL_DIR`, `wave_run.py --control`)
 is passed to the worker's step command as `--control`, since an Orca worker's shell has no
 `WAVE_*` env (an env prefix would not run in a PowerShell Codex worker).

@@ -211,8 +211,14 @@ def track(k, status=None, comment=None):
 STOPPED = 'stopped by STOP'
 PAUSED = 'auto-merge paused by STOP; gate passed'
 CONFLICT_STOPPED = 'CONFLICT; not redispatched while STOP exists'
+def stop_recorded(k):
+    # the worker's phrase alone is not proof, and neither is STOP still existing at poll time
+    # (INNOV-478): worker_step_commit records the STOP line in the run's status.json as it parks
+    try:
+        p = os.path.join(MAIN, '.claude', 'wave', 'runs', k.lower(), 'status.json')
+        return json.load(open(p, encoding='utf-8-sig')).get('stopped') or ''
+    except (OSError, ValueError, AttributeError): return ''
 def stop_present():
-    # the worker's phrase alone is not proof: a failed worker that mentions it must still be rewound
     try:
         from wave_run import stop_file
         return stop_file().exists()
@@ -329,7 +335,8 @@ def consume(d):
             v['doneAt'] = time.time()
             if v['status'] == 'held':   # a STOP-ended worker is parked on purpose, not failed (INNOV-454)
                 body = (m.get('body') or '')[:160]   # the STOP line says whether the branch was pushed
-                v['reason'] = body[body.index(STOPPED):] if STOPPED in body and stop_present() else 'worker failed: ' + body
+                stopped = STOPPED in body and stop_recorded(k)   # a record the worker does not claim is stale
+                v['reason'] = stopped[:200] if stopped else 'worker failed: ' + body
         elif m['type'] == 'escalation' and TURN_END.match((m.get('body') or '').lstrip()):
             if p.get('dispatchId') in finished:
                 log(k, 'turn ended, worker_done follows in this batch'); continue

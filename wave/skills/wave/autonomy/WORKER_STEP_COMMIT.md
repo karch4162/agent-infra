@@ -16,3 +16,6 @@ After the commit it checks the wave control folder's `STOP` file (INNOV-454). Wh
 exists, it pushes the branch and prints `STOP: stopped by STOP after step <step>; branch
 <branch> pushed` (or `NOT pushed (<why>)`). That line is the worker's cue to stop at this
 safe point: post it on the ticket, open no PR, leave the status, and end.
+It also records the line as `stopped` in the run's `status.json` (creating the run dir
+for a supervised run); the coordinator and tick trust that record, not the worker's text
+or whether `STOP` still exists when they look (INNOV-478). Any later step clears it.

@@ -26,6 +26,10 @@ def commit_step(worktree: str, step: str, ticket_id: str, message: str | None = 
         out = {"committed": True, "sha": sha, "step": step, "message": msg}
     if stop_requested(control):
         out["stop"] = stop_after(cwd, step)
+        try:   # the durable proof the coordinator and tick trust once STOP itself is gone (INNOV-478)
+            heartbeat(step, out.get("sha"), worktree=cwd, ticket_id=ticket_id, stopped=out["stop"])
+        except OSError:
+            pass   # the worker still gets its STOP line; without the record it is held as failed
     return out
 
 
@@ -51,7 +55,7 @@ def stop_after(cwd: str, step: str) -> str:
     return f"stopped by STOP after step {step}; branch {branch} {pushed}"
 
 
-def run_dir_for(worktree: str, ticket_id: str) -> Path | None:
+def run_dir_for(worktree: str, ticket_id: str, create: bool = False) -> Path | None:
     """<main checkout>/.claude/wave/runs/<ticket>: where the run's status lives, found from
     the worktree, for runtimes (Orca) that cannot hand the worker WAVE_RUN_DIR."""
     p = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
@@ -59,19 +63,24 @@ def run_dir_for(worktree: str, ticket_id: str) -> Path | None:
     if p.returncode != 0 or not p.stdout.strip():
         return None
     d = Path(p.stdout.strip()).parent / ".claude" / "wave" / "runs" / ticket_id.lower()
+    if create:   # a supervised (coordinator) run has no run dir until a STOP is recorded
+        d.mkdir(parents=True, exist_ok=True)
     return d if d.is_dir() else None
 
 
-def heartbeat(step: str, sha: str | None = None, *, worktree: str | None = None, ticket_id: str | None = None) -> None:
+def heartbeat(step: str, sha: str | None = None, *, worktree: str | None = None, ticket_id: str | None = None,
+              stopped: str | None = None) -> None:
     """Record the step in the run's status.json. WAVE_RUN_DIR is set by the direct runtime;
     otherwise the run dir is found from the worktree. Workers already call this per step,
-    so it is the liveness signal a status view reads: no new step for N minutes = stuck."""
+    so it is the liveness signal a status view reads: no new step for N minutes = stuck.
+    `stopped` records the STOP line the worker parks on; any later step clears it, so a
+    record left by an earlier run never vouches for a later worker's failure (INNOV-478)."""
     import json
     import os
     from datetime import datetime, timezone
 
     run_dir = os.environ.get("WAVE_RUN_DIR", "").strip() or (
-        worktree and ticket_id and run_dir_for(worktree, ticket_id))
+        worktree and ticket_id and run_dir_for(worktree, ticket_id, create=bool(stopped)))
     if not run_dir:
         return
     path = Path(run_dir) / "status.json"
@@ -83,6 +92,9 @@ def heartbeat(step: str, sha: str | None = None, *, worktree: str | None = None,
     if sha:
         st["step_sha"] = sha
     st["step_at"] = datetime.now(timezone.utc).isoformat()
+    st.pop("stopped", None)
+    if stopped:
+        st["stopped"] = stopped
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(st, indent=2) + "\n", encoding="utf-8")
 
