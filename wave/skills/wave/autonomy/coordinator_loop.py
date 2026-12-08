@@ -211,14 +211,19 @@ def track(k, status=None, comment=None):
 STOPPED = 'stopped by STOP'
 PAUSED = 'auto-merge paused by STOP; gate passed'
 CONFLICT_STOPPED = 'CONFLICT; not redispatched while STOP exists'
-def stop_recorded(k):
+def stop_recorded(k, v):
     # the worker's phrase alone is not proof, and neither is STOP still existing at poll time
-    # (INNOV-478): worker_step_commit records the STOP line in the run's status.json as it parks
+    # (INNOV-478): worker_step_commit records the STOP line in the run's status.json as it parks.
+    # A supervised dispatch never rewrites that file, so only a record made since this dispatch counts.
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]*', k or ''): return ''   # one path component, as worker_step_commit
     try:
         p = os.path.join(MAIN, '.claude', 'wave', 'runs', k.lower(), 'status.json')
-        return json.load(open(p, encoding='utf-8-sig')).get('stopped') or ''
-    except (OSError, ValueError, AttributeError): return ''
+        with open(p, encoding='utf-8-sig') as f: st = json.load(f)
+        if not isinstance(st.get('stopped'), str): return ''
+        from datetime import datetime
+        if datetime.fromisoformat(st['step_at']).timestamp() < (v.get('dispatchedAt') or 0): return ''
+        return st['stopped']
+    except (OSError, ValueError, KeyError, TypeError, AttributeError): return ''
 def stop_present():
     try:
         from wave_run import stop_file
@@ -292,7 +297,8 @@ def recover_settled(d):
             v.update(status='done', pr=pr, doneAt=time.time())
             log(k, f'{NO_DELIVERY}; gating PR #{pr}'); continue
         v['pr'] = pr or v['pr']
-        v['status'], v['reason'] = 'held', f"{NO_DELIVERY}; " + ('no PR' if not pr else f"dispatch {show.get('state')}")
+        v['status'], v['reason'] = 'held', stop_recorded(k, v)[:200] or (   # a park whose worker_done was lost is still a park
+            f"{NO_DELIVERY}; " + ('no PR' if not pr else f"dispatch {show.get('state')}"))
         log(k, '->', v['status'], v['reason']); hold_pr(k, v, ws or ''); track_hold(k, v)   # '' = no name lookup
 def recheck_parked(d):
     # escalations are events: a parked worker that goes quiet is only caught by this poll
@@ -336,7 +342,7 @@ def consume(d):
             v['doneAt'] = time.time()
             if v['status'] == 'held':   # a STOP-ended worker is parked on purpose, not failed (INNOV-454)
                 body = (m.get('body') or '')[:160]   # the STOP line says whether the branch was pushed
-                stopped = STOPPED in body and stop_recorded(k)   # a record the worker does not claim is stale
+                stopped = stop_recorded(k, v)
                 v['reason'] = stopped[:200] if stopped else 'worker failed: ' + body
         elif m['type'] == 'escalation' and TURN_END.match((m.get('body') or '').lstrip()):
             if p.get('dispatchId') in finished:
@@ -413,7 +419,8 @@ def settle(d):
                     f"--outcome succeeded with PR #{pr} in the summary. Change nothing else.")
             r = oj('orchestration', 'worker-start', '--run', RUN, '--terminal', handle, '--worktree', f"name:{v['slug']}", '--spec', spec)
             if r.get('dispatchId'):
-                v.update(status='running', rebased=True, task=r.get('taskId', v['task']), dispatch=r['dispatchId'])
+                v.update(status='running', rebased=True, task=r.get('taskId', v['task']), dispatch=r['dispatchId'],
+                         dispatchedAt=time.time())
                 v.pop('turnEndAt', None)   # a new dispatch gets its own turn-end clock
             else:
                 v['status'], v['reason'] = 'held', 'CONFLICT; rebase redispatch failed'

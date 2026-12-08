@@ -58,13 +58,15 @@ for arg in "$@"; do
   if python -c "import sys,json;sys.exit(0 if sys.argv[1] in json.load(open(sys.argv[2]))['issues'] else 1)" "$ISSUE" "$STATE"; then
     echo "skip $ISSUE: already in this run"; continue
   fi
+  T0="$(date +%s)"   # before spawn: a STOP record older than this dispatch is a previous attempt's (INNOV-478)
   line="$(TIER="$TIER" WAVE_RUN="$RUN" bash "$WAVE_HOME/spawn.sh" "$ISSUE")" || { echo "spawn failed: $ISSUE" >&2; continue; }
   echo "spawned $line (tier $TIER)"
-  python - "$STATE" "$ISSUE" "$TIER" $line <<'PY'
-import json,sys
+  T0="$T0" python - "$STATE" "$ISSUE" "$TIER" $line <<'PY'
+import json,os,sys
 state,issue,tier,_,task,dispatch=sys.argv[1:7]
 d=json.load(open(state))
-d['issues'][issue]={'tier':tier,'task':task,'dispatch':dispatch,'slug':issue.lower(),'status':'running','pr':None,'reason':'','rebased':False}
+d['issues'][issue]={'tier':tier,'task':task,'dispatch':dispatch,'slug':issue.lower(),'status':'running','pr':None,'reason':'','rebased':False,
+                    'dispatchedAt':int(os.environ['T0'])}
 json.dump(d,open(state,'w'),indent=1)
 PY
 done

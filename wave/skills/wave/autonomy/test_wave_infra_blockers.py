@@ -236,6 +236,13 @@ class StopSafePoint(unittest.TestCase):
         self.assertIn("stop", self.wsc.commit_step(str(self.wt), "test", "../../escape"))
         self.assertFalse((self.wt / ".claude" / "escape").exists())   # runs/../../escape
 
+    def test_a_failed_status_write_never_costs_the_worker_its_stop_line(self):
+        def boom(*a, **k): raise PermissionError("status.json locked")
+        (self.control / "STOP").write_text("", encoding="utf-8")
+        with mock.patch.object(self.wsc, "heartbeat", boom):
+            out = self.step("pre-pr")
+        self.assertEqual(out["stop"], "stopped by STOP after step pre-pr; branch wave/abc-7 pushed")
+
     def test_stop_is_seen_on_a_step_with_nothing_to_commit(self):
         (self.control / "STOP").write_text("", encoding="utf-8")
         out = self.wsc.commit_step(str(self.wt), "review-fix", "ABC-7")

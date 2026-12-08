@@ -340,18 +340,26 @@ class TurnEndEscalation(unittest.TestCase):
         self.assertEqual((v["reason"], moves), ("worker failed: ABC-7: " + line, ["To Do"]))   # rewound as before
         run = main / ".claude" / "wave" / "runs" / "abc-7"
         run.mkdir(parents=True)
-        (run / "status.json").write_text("﻿" + json.dumps({"stopped": line}), encoding="utf-8")
-        (main / ".claude" / "wave" / "status.json").write_text(json.dumps({"stopped": line}), encoding="utf-8")
-        self.assertEqual(cl.stop_recorded(".."), "")      # runs/../status.json: a key is one path component
-        for body in ("ABC-7: " + line, "NO PR - review NO after 2 rounds"):
-            self.d = {"issues": {"ABC-7": issue(status="running", pr=None)}}
+        at = "2026-12-08T12:00:00+00:00"   # when the worker parked
+        t = 1796731200.0                   # the same instant, as the coordinator's clock reads it
+        (run / "status.json").write_text("﻿" + json.dumps({"stopped": line, "step_at": at}), encoding="utf-8")
+        (main / ".claude" / "wave" / "status.json").write_text(json.dumps({"stopped": line, "step_at": at}), encoding="utf-8")
+        self.assertEqual(cl.stop_recorded("..", {}), "")   # runs/../status.json: a key is one path component
+        # parked after this dispatch: held with the recorded line (a failed push stays visible), no status move.
+        # A park from a previous attempt does not vouch for this one, even when its body echoes the old line.
+        for dispatched, want in ((t - 60, ("held", line, [None])), (t + 60, ("held", "worker failed: ABC-7: " + line, ["To Do"]))):
+            self.d = {"issues": {"ABC-7": dict(issue(status="running", pr=None), dispatchedAt=dispatched)}}
             moves.clear()
             with mock.patch.object(cl, "stop_present", lambda: False):   # STOP deleted before consume
-                v = self.send("worker_done", body, outcome="failed")
-            if "STOP" in body:   # held with the recorded line (a failed push stays visible), no status move
-                self.assertEqual((v["status"], v["reason"], v["pr"], moves), ("held", line, None, [None]))
-            else:   # a record without the worker saying it stopped is a stale one: the failure stands
-                self.assertEqual((v["reason"], moves), ("worker failed: " + body, ["To Do"]))
+                v = self.send("worker_done", "ABC-7: " + line, outcome="failed")
+            self.assertEqual((v["status"], v["reason"], moves), want)
+        # a park whose worker_done was lost (INNOV-480's recovery path) is still a park, not a rewind
+        for dispatched, want in ((t - 60, (line, [None])), (t + 60, (cl.NO_DELIVERY + "; no PR", ["To Do"]))):
+            self.d = {"issues": {"ABC-7": dict(issue(status="running", pr=None), dispatchedAt=dispatched)}}
+            moves.clear()
+            with mock.patch.object(cl, "oj", lambda *a: {"stage": "settled", "state": "failed"}):
+                cl.recover_settled(self.d)
+            self.assertEqual((self.d["issues"]["ABC-7"]["reason"], moves), want)
 
     def test_worker_no_longer_live_is_held(self):
         self.liveness = "exited"

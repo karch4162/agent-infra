@@ -24,13 +24,13 @@ def commit_step(worktree: str, step: str, ticket_id: str, message: str | None = 
         subprocess.run(["git", "commit", "-m", msg], cwd=cwd, check=True, capture_output=True, text=True)
         sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=cwd, capture_output=True, text=True, check=True).stdout.strip()
         out = {"committed": True, "sha": sha, "step": step, "message": msg}
-    heartbeat(step, out.get("sha"), worktree=cwd, ticket_id=ticket_id)   # a clean step is a step too
     if stop_requested(control):
         out["stop"] = stop_after(cwd, step)
-        try:   # the durable proof the coordinator and tick trust once STOP itself is gone (INNOV-478)
-            heartbeat(step, out.get("sha"), worktree=cwd, ticket_id=ticket_id, stopped=out["stop"])
-        except OSError:
-            pass   # the worker still gets its STOP line; without the record it is held as failed
+    try:   # one write per step, clean ones too: on STOP it is the durable proof the coordinator and
+        # tick trust once STOP itself is gone (INNOV-478); otherwise it clears an older one
+        heartbeat(step, out.get("sha"), worktree=cwd, ticket_id=ticket_id, stopped=out.get("stop"))
+    except OSError:
+        pass   # liveness is best effort: a status write must never cost the worker its STOP line
     return out
 
 
