@@ -268,9 +268,6 @@ function unrelatedSelfCall(f, l, name, lang, owner, receivers, classUp) {
   for (const m of occ) {
     if (lang === 'kt' && inScopeLambda(f, lineStart + m.index, (k) => k === owner || (classUp(k) || new Set()).has(owner))) return false;
   }
-  // Kotlin: a parameter or property of function type with this name
-  // (`private val nowMs: () -> Long`) is what an unqualified `name()` invokes.
-  if (lang === 'kt' && new RegExp(`\\b${esc(name)}\\s*:\\s*(?:suspend\\s*)?\\(`).test(f.text)) return true;
   // An import of the name keeps the call only when it names the owner class
   // (`import static a.Owner.name;`, Kotlin `import a.Owner.name`, `Owner.*`), or
   // its file class OwnerKt; `import a.Other.name` brings in a different function.
@@ -279,6 +276,8 @@ function unrelatedSelfCall(f, l, name, lang, owner, receivers, classUp) {
     const c = m[1].toLowerCase();
     if (c === owner || c === `${owner}kt` || c === 'companion') return false;
   }
+  // No related receiver, scope or import: an unqualified `name()` here is some other
+  // function, or a Kotlin function-typed property (`private val nowMs: () -> Long`).
   return true;
 }
 
@@ -314,13 +313,14 @@ function blobReader(buildDir, sha, rels) {
   const pre = git(['rev-parse', '--show-prefix']);
   if (pre.status !== 0) return null;
   const prefix = pre.stdout.toString().trim();
-  if (/[\x00-\x1f\x7f]/.test(prefix)) return null; // newline-delimited batch input
+  // Past this point the checkout exists, so a git failure is an error, not a skip.
+  if (/[\x00-\x1f\x7f]/.test(prefix)) return 'checkout path holds a control character';
   const dirty = git(['diff', '--name-only', '--relative', '-z', sha, '--', '.']);
-  if (dirty.status !== 0) return null;
+  if (dirty.status !== 0) return `git diff against ${sha.slice(0, 12)} failed: ${(dirty.stderr || '').toString().trim() || dirty.error?.message || 'exit ' + dirty.status}`;
   const changed = new Set(dirty.stdout.toString('utf8').split('\0').filter(Boolean));
   const list = [...rels].filter((r) => safeRel(r) && !changed.has(r.replace(/\\/g, '/')));
   const out = git(['cat-file', '--batch'], list.map((r) => `${sha}:${prefix}${r.replace(/\\/g, '/')}\n`).join(''));
-  if (out.status !== 0) return null;
+  if (out.status !== 0) return `git cat-file failed: ${(out.stderr || '').toString().trim() || out.error?.message || 'exit ' + out.status}`;
   const buf = out.stdout;
   const blobs = new Map();
   let i = 0;
@@ -368,7 +368,8 @@ function main(argv) {
     rels.add(String((byId.get(e.target) || {}).source_file || ''));
   }
   const readBlob = blobReader(buildDir, sha, rels);
-  if (!readBlob) return skipped(`${buildDir} is not a git checkout holding ${sha.slice(0, 12)}`);
+  if (!readBlob) return skipped(`${buildDir} is not a git checkout`);
+  if (typeof readBlob === 'string') return error(readBlob);
   const s = prune(graph, readBlob);
   const dropped = s.anonymous + s.private + s.receiver + s.import;
   const state = writeGraph(graphPath, text, graph, dryRun);

@@ -156,6 +156,6 @@ export function buildGraph(root, vault, { scopes = ['.'], stack, session } = {})
     try { commit = { state: 'committed', output: runMaintenance('vault-commit.sh', ['-m', `chore(brain): ${name} graph mirror (${extractor})`, 'graphify/', 'wiki/log.md'], vault.path, session) }; }
     catch (error) { commit = { state: 'refused', output: error.message }; }
   }
-  return { state: 'built', root, name, scopes: scoped, extractor, carveOut, graph: join(root, 'graphify-out/graph.json'), mirror: join(vault.path, 'graphify', name, 'graph.json'), graphHash: record.graphHash, sync, commit,
+  return { state: 'built', root, name, scopes: scoped, extractor, carveOut, graph: join(root, 'graphify-out/graph.json'), mirror: join(vault.path, 'graphify', name, 'graph.json'), graphHash: readJson(join(root, 'graphify-out/brain-inputs.json'), {}).graphHash || record.graphHash, sync, commit, // sync's passes may re-record it
     note: sync.state !== 'synced' ? 'The graph is built and recorded locally; fix the refusal, then rerun graph build.' : commit.state === 'committed' ? 'Mirror committed on the session branch; save or publish carries it.' : 'The mirror is copied, not committed; save or vault-commit.sh commits graphify/.' };
 }

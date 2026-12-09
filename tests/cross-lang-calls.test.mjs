@@ -108,6 +108,11 @@ class Shadow(private val setState: (Int) -> Unit) {
         { setState(3) } }
 }
 `,
+  [`${P}/ShadowImport.kt`]: `package com.ex
+import com.ex.Base.setState
+class Holder(val setState: (Int) -> Unit)
+fun z() { setState(4) }
+`,
   [`${P}/SubShadow.kt`]: `package com.ex
 class SubShadow(val findViewById: (Int) -> Unit) : Base() {
     fun a() { findViewById(1) }
@@ -189,6 +194,7 @@ function graph() {
     n('shadow_a', '.a()', `${P}/Shadow.kt`, 3, fn),
     n('shadow_b', '.b()', `${P}/Shadow.kt`, 4, fn),
     n('shadow_c', '.c()', `${P}/Shadow.kt`, 5, fn),
+    n('shimp_z', 'z()', `${P}/ShadowImport.kt`, 4, fn),
     n('subshadow', 'SubShadow', `${P}/SubShadow.kt`, 2, cls),
     n('subshadow_a', '.a()', `${P}/SubShadow.kt`, 3, fn),
     n('toplevel_top', 'top()', `${P}/TopLevel.kt`, 3, fn),
@@ -241,6 +247,7 @@ function graph() {
     'keep:function-typed-property-but-inside-with': inf('shadow_a', 'base_ss', `${P}/Shadow.kt`, 3),
     'drop:function-typed-property': inf('shadow_b', 'base_ss', `${P}/Shadow.kt`, 4),
     'keep:with-on-the-line-above-its-brace': inf('shadow_c', 'base_ss', `${P}/Shadow.kt`, 6),
+    'keep:owner-import-beats-another-class-property': inf('shimp_z', 'base_ss', `${P}/ShadowImport.kt`, 4),
     'keep:inherited-member-beats-property': inf('subshadow_a', 'base_fvb', `${P}/SubShadow.kt`, 3),
     'drop:top-level-function-beside-an-extension': inf('toplevel_top', 'base_fvb', `${P}/TopLevel.kt`, 3),
     'drop:import-of-another-class': inf('otherimport_a', 'base_om', `${P}/OtherImport.kt`, 4),
@@ -350,7 +357,7 @@ test('CLI: reads the build commit, skips files dirty against it, writes only rem
     writeFileSync(join(build, P, 'Dialog.kt'), SRC[`${P}/Dialog.kt`].replace('fun a() { findViewById', 'fun a() { x.findViewById'));
     const before = readFileSync(gp, 'utf8');
     const dry = run(build, '--dry-run');
-    assert.match(dry.stdout, /^CROSS-LANG-CALLS: OK - dropped 9 of 35 inferred Java\/Kotlin call link\(s\) \(anonymous 1, private 1, receiver 6, import 1\) \(dry run\)/);
+    assert.match(dry.stdout, /^CROSS-LANG-CALLS: OK - dropped 9 of 36 inferred Java\/Kotlin call link\(s\) \(anonymous 1, private 1, receiver 6, import 1\) \(dry run\)/);
     assert.equal(readFileSync(gp, 'utf8'), before, 'dry run wrote');
     const r = run(build);
     assert.equal(r.status, 0, r.stdout + r.stderr);
@@ -362,12 +369,12 @@ test('CLI: reads the build commit, skips files dirty against it, writes only rem
     for (const line of after.split('\n')) { while (i < old.length && old[i] !== line) i++; assert.ok(i < old.length, `added line: ${line}`); i++; }
     assert.match(after, /"confidence_score": 1\.0/, 'floats keep their Python form');
     const again = run(build);
-    assert.match(again.stdout, /^CROSS-LANG-CALLS: OK - dropped 0 of 26 .*\(unchanged\)$/m);
+    assert.match(again.stdout, /^CROSS-LANG-CALLS: OK - dropped 0 of 27 .*\(unchanged\)$/m);
     assert.equal(readFileSync(gp, 'utf8'), after);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test('CLI: SKIPPED without a build commit or outside git, graph untouched', () => {
+test('CLI: SKIPPED without a build commit or outside git, ERROR without the commit, graph untouched', () => {
   const { root, build, gp } = repo();
   try {
     const text = readFileSync(gp, 'utf8');
@@ -375,6 +382,13 @@ test('CLI: SKIPPED without a build commit or outside git, graph untouched', () =
     const before = readFileSync(gp, 'utf8');
     assert.match(run(build).stdout, /^CROSS-LANG-CALLS: SKIPPED - graph.json carries no built_at_commit/);
     assert.equal(readFileSync(gp, 'utf8'), before);
+    // A checkout that lacks the build commit is a failure the caller must hear about.
+    writeFileSync(gp, text.replace(/"built_at_commit": "[0-9a-f]+"/, '"built_at_commit": "' + 'a'.repeat(40) + '"'));
+    const missing = readFileSync(gp, 'utf8');
+    const m = run(build);
+    assert.equal(m.status, 2, m.stdout);
+    assert.match(m.stdout, /^CROSS-LANG-CALLS: ERROR - git diff against aaaaaaaaaaaa failed/);
+    assert.equal(readFileSync(gp, 'utf8'), missing);
     const other = mkdtempSync(join(tmpdir(), 'cross-lang-calls-nogit-'));
     try {
       writeFileSync(join(other, 'g.json'), text);
