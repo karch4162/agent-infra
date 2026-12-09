@@ -1440,15 +1440,17 @@ class Phase1Fixes(unittest.TestCase):
 
     def test_worker_that_ended_on_stop_is_held_as_stopped(self):
         import autonomy_tick
-        for text, why in (("TIER: normal\nstopped by STOP after step test; branch wave/ent-1 NOT pushed (x)\n",
-                           "stopped by STOP after step test; branch wave/ent-1 NOT pushed (x)"),
-                          ("DONE - ENT-1 - NO PR (review NO)\n", "worker ended with NO PR (see summary.md)")):
+        # INNOV-478: worker_step_commit's record in status.json is the proof, not the worker's summary text
+        line = "stopped by STOP after step test; branch wave/ent-1 NOT pushed (x)"
+        for text, rec, why in (("TIER: normal\n" + line + "\n", {"stopped": line}, line),
+                               ("TIER: normal\n" + line + "\n", {}, "worker exited without a PR"),
+                               ("DONE - ENT-1 - NO PR (review NO)\n", {}, "worker ended with NO PR (see summary.md)")):
             with self.subTest(why=why), tempfile.TemporaryDirectory() as td:
                 runs = Path(td) / ".claude" / "wave" / "runs"
                 (runs / "ent-1").mkdir(parents=True)
                 (runs.parent / "config.env").write_text("WAVE_TRACKER=jira\n", encoding="utf-8")
-                (runs / "ent-1" / "status.json").write_text(json.dumps(
-                    {"ticket_id": "ENT-1", "state": "exited", "branch": "wave/ent-1"}), encoding="utf-8")
+                (runs / "ent-1" / "status.json").write_text(json.dumps(dict(
+                    {"ticket_id": "ENT-1", "state": "exited", "branch": "wave/ent-1"}, **rec)), encoding="utf-8")
                 (runs / "ent-1" / "summary.md").write_text(text, encoding="utf-8")
                 tick = autonomy_tick.Tick(repo=Path(td), execute=True, log=lambda m: None)
                 with mock.patch.object(tick, "find_pr", lambda b: None), mock.patch.object(tick, "track", lambda *a, **k: None):

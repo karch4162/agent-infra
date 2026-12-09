@@ -337,9 +337,9 @@ class Tick:
                     summary = (path.parent / "summary.md")
                     why = "worker exited without a PR"
                     text = summary.read_text(encoding="utf-8", errors="replace") if summary.exists() else ""
-                    stop = [ln.strip() for ln in text.splitlines() if "stopped by STOP" in ln]
-                    if stop:   # parked at a step boundary (INNOV-454); the line says whether the branch was pushed
-                        why = stop[0][stop[0].index("stopped by STOP"):][:200]
+                    if st.get("stopped"):   # parked at a step boundary (INNOV-454); the line says whether the
+                        # branch was pushed. The proof is worker_step_commit's record, not the worker's text (INNOV-478)
+                        why = str(st["stopped"])[:200]
                     elif "NO PR" in text:
                         why = "worker ended with NO PR (see summary.md)"
                     st.update(state="done_held", hold_reason=why)

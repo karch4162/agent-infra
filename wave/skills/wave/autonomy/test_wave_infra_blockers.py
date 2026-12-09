@@ -217,6 +217,32 @@ class StopSafePoint(unittest.TestCase):
         self.assertEqual(out["stop"], "stopped by STOP after step test; branch wave/abc-7 pushed")
         self.assertEqual(self.remote_head(), out["sha"])
 
+    def test_stop_is_recorded_in_the_run_status_and_cleared_by_the_next_step(self):
+        # INNOV-478: the coordinator and tick trust this record once STOP itself is deleted. A
+        # supervised run has no run dir yet, so the record creates it; a later step clears it.
+        status = self.wt / ".claude" / "wave" / "runs" / "abc-7" / "status.json"   # wt is its own main checkout
+        (self.wt / ".git" / "info" / "exclude").write_text(".claude/\n", encoding="utf-8")
+        self.step("plan")
+        self.assertFalse(status.exists())   # no STOP: an ordinary step still makes no run dir
+        (self.control / "STOP").write_text("", encoding="utf-8")
+        out = self.step("test")
+        st = json.loads(status.read_text(encoding="utf-8-sig"))
+        self.assertEqual((st["stopped"], st["step"], st["step_sha"]), (out["stop"], "test", out["sha"]))
+        (self.control / "STOP").unlink()
+        self.wsc.commit_step(str(self.wt), "review-fix", "ABC-7")   # a later, clean step: the old record must not vouch for it
+        st = json.loads(status.read_text(encoding="utf-8-sig"))
+        self.assertEqual((st.get("stopped"), st["step"]), (None, "review-fix"))
+        (self.control / "STOP").write_text("", encoding="utf-8")   # a ticket key is one path component
+        self.assertIn("stop", self.wsc.commit_step(str(self.wt), "test", "../../escape"))
+        self.assertFalse((self.wt / ".claude" / "escape").exists())   # runs/../../escape
+
+    def test_a_failed_status_write_never_costs_the_worker_its_stop_line(self):
+        def boom(*a, **k): raise PermissionError("status.json locked")
+        (self.control / "STOP").write_text("", encoding="utf-8")
+        with mock.patch.object(self.wsc, "heartbeat", boom):
+            out = self.step("pre-pr")
+        self.assertEqual(out["stop"], "stopped by STOP after step pre-pr; branch wave/abc-7 pushed")
+
     def test_stop_is_seen_on_a_step_with_nothing_to_commit(self):
         (self.control / "STOP").write_text("", encoding="utf-8")
         out = self.wsc.commit_step(str(self.wt), "review-fix", "ABC-7")

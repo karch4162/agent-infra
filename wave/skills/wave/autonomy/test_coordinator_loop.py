@@ -325,19 +325,41 @@ class TurnEndEscalation(unittest.TestCase):
         self.assertEqual(v["status"], "merged")
 
     def test_worker_ended_by_stop_is_held_as_stopped_not_failed(self):
-        # INNOV-454: a worker that ended at a step boundary on STOP is parked on purpose
+        # INNOV-454/478: a worker that ended at a step boundary on STOP is parked on purpose. The
+        # proof is the record worker_step_commit wrote in the run's status.json, not the worker's
+        # phrase and not whether STOP still exists when the coordinator polls.
         line = "stopped by STOP after step implement; branch wave/abc-7 NOT pushed (no remote)"
-        control = Path(tempfile.mkdtemp())
-        os.environ["WAVE_CONTROL_DIR"] = str(control)
-        v = self.send("worker_done", "ABC-7: " + line, outcome="failed")   # no STOP file: the phrase is not proof
-        self.assertEqual(v["reason"], "worker failed: ABC-7: " + line)
-        (control / "STOP").write_text("", encoding="utf-8")
-        self.d = {"issues": {"ABC-7": issue(status="running", pr=None)}}
-        v = self.send("worker_done", "ABC-7: " + line, outcome="failed")
-        self.assertEqual((v["status"], v["reason"], v["pr"]), ("held", line, None))   # a failed push stays visible
-        self.d = {"issues": {"ABC-7": issue(status="running", pr=None)}}
-        v = self.send("worker_done", "NO PR - review NO after 2 rounds", outcome="failed")
-        self.assertEqual(v["reason"], "worker failed: NO PR - review NO after 2 rounds")
+        main = Path(tempfile.mkdtemp())
+        mp = mock.patch.object(cl, "MAIN", str(main)); mp.start(); self.addCleanup(mp.stop)
+        moves = []
+        tp = mock.patch.object(cl, "track", lambda k, status=None, comment=None: moves.append(status))
+        tp.start(); self.addCleanup(tp.stop)
+        os.environ["WAVE_STATE_HELD"] = "To Do"
+        with mock.patch.object(cl, "stop_present", lambda: True):   # STOP still there, but no record
+            v = self.send("worker_done", "ABC-7: " + line, outcome="failed")
+        self.assertEqual((v["reason"], moves), ("worker failed: ABC-7: " + line, ["To Do"]))   # rewound as before
+        run = main / ".claude" / "wave" / "runs" / "abc-7"
+        run.mkdir(parents=True)
+        at = "2026-12-08T12:00:00+00:00"   # when the worker parked
+        t = 1796731200.0                   # the same instant, as the coordinator's clock reads it
+        (run / "status.json").write_text("﻿" + json.dumps({"stopped": line, "step_at": at}), encoding="utf-8")
+        (main / ".claude" / "wave" / "status.json").write_text(json.dumps({"stopped": line, "step_at": at}), encoding="utf-8")
+        self.assertEqual(cl.stop_recorded("..", {}), "")   # runs/../status.json: a key is one path component
+        # parked after this dispatch: held with the recorded line (a failed push stays visible), no status move.
+        # A park from a previous attempt does not vouch for this one, even when its body echoes the old line.
+        for dispatched, want in ((t - 60, ("held", line, [None])), (t + 60, ("held", "worker failed: ABC-7: " + line, ["To Do"]))):
+            self.d = {"issues": {"ABC-7": dict(issue(status="running", pr=None), dispatchedAt=dispatched)}}
+            moves.clear()
+            with mock.patch.object(cl, "stop_present", lambda: False):   # STOP deleted before consume
+                v = self.send("worker_done", "ABC-7: " + line, outcome="failed")
+            self.assertEqual((v["status"], v["reason"], moves), want)
+        # a park whose worker_done was lost (INNOV-480's recovery path) is still a park, not a rewind
+        for dispatched, want in ((t - 60, (line, [None])), (t + 60, (cl.NO_DELIVERY + "; no PR", ["To Do"]))):
+            self.d = {"issues": {"ABC-7": dict(issue(status="running", pr=None), dispatchedAt=dispatched)}}
+            moves.clear()
+            with mock.patch.object(cl, "oj", lambda *a: {"stage": "settled", "state": "failed"}):
+                cl.recover_settled(self.d)
+            self.assertEqual((self.d["issues"]["ABC-7"]["reason"], moves), want)
 
     def test_worker_no_longer_live_is_held(self):
         self.liveness = "exited"

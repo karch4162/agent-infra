@@ -5,6 +5,7 @@ Helper invoked from worker prompts / orchestrator after a discrete step
 """
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -22,10 +23,14 @@ def commit_step(worktree: str, step: str, ticket_id: str, message: str | None = 
     else:
         subprocess.run(["git", "commit", "-m", msg], cwd=cwd, check=True, capture_output=True, text=True)
         sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=cwd, capture_output=True, text=True, check=True).stdout.strip()
-        heartbeat(step, sha, worktree=cwd, ticket_id=ticket_id)
         out = {"committed": True, "sha": sha, "step": step, "message": msg}
     if stop_requested(control):
         out["stop"] = stop_after(cwd, step)
+    try:   # one write per step, clean ones too: on STOP it is the durable proof the coordinator and
+        # tick trust once STOP itself is gone (INNOV-478); otherwise it clears an older one
+        heartbeat(step, out.get("sha"), worktree=cwd, ticket_id=ticket_id, stopped=out.get("stop"))
+    except OSError:
+        pass   # liveness is best effort: a status write must never cost the worker its STOP line
     return out
 
 
@@ -51,27 +56,34 @@ def stop_after(cwd: str, step: str) -> str:
     return f"stopped by STOP after step {step}; branch {branch} {pushed}"
 
 
-def run_dir_for(worktree: str, ticket_id: str) -> Path | None:
+def run_dir_for(worktree: str, ticket_id: str, create: bool = False) -> Path | None:
     """<main checkout>/.claude/wave/runs/<ticket>: where the run's status lives, found from
     the worktree, for runtimes (Orca) that cannot hand the worker WAVE_RUN_DIR."""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", ticket_id or ""):
+        return None   # a ticket key is one path component; anything else would write outside runs/
     p = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
                        cwd=worktree, capture_output=True, text=True)
     if p.returncode != 0 or not p.stdout.strip():
         return None
     d = Path(p.stdout.strip()).parent / ".claude" / "wave" / "runs" / ticket_id.lower()
+    if create:   # a supervised (coordinator) run has no run dir until a STOP is recorded
+        d.mkdir(parents=True, exist_ok=True)
     return d if d.is_dir() else None
 
 
-def heartbeat(step: str, sha: str | None = None, *, worktree: str | None = None, ticket_id: str | None = None) -> None:
+def heartbeat(step: str, sha: str | None = None, *, worktree: str | None = None, ticket_id: str | None = None,
+              stopped: str | None = None) -> None:
     """Record the step in the run's status.json. WAVE_RUN_DIR is set by the direct runtime;
     otherwise the run dir is found from the worktree. Workers already call this per step,
-    so it is the liveness signal a status view reads: no new step for N minutes = stuck."""
+    so it is the liveness signal a status view reads: no new step for N minutes = stuck.
+    `stopped` records the STOP line the worker parks on; any later step clears it, so a
+    record left by an earlier run never vouches for a later worker's failure (INNOV-478)."""
     import json
     import os
     from datetime import datetime, timezone
 
     run_dir = os.environ.get("WAVE_RUN_DIR", "").strip() or (
-        worktree and ticket_id and run_dir_for(worktree, ticket_id))
+        worktree and ticket_id and run_dir_for(worktree, ticket_id, create=bool(stopped)))
     if not run_dir:
         return
     path = Path(run_dir) / "status.json"
@@ -83,6 +95,9 @@ def heartbeat(step: str, sha: str | None = None, *, worktree: str | None = None,
     if sha:
         st["step_sha"] = sha
     st["step_at"] = datetime.now(timezone.utc).isoformat()
+    st.pop("stopped", None)
+    if stopped:
+        st["stopped"] = stopped
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(st, indent=2) + "\n", encoding="utf-8")
 
