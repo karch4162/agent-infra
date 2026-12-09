@@ -185,7 +185,12 @@ run export --hash
 assert_eq "export/md-hash-no-repo" "0" "$(grep -c 'store-hub' "$TMPROOT/out.json")"
 assert_eq "export/hash-leaves-queue" "same" "$(cmp -s "$QUEUE" "$TMPROOT/before.jsonl" && echo same || echo changed)"
 run export --format json --clear
-assert_eq "export/clear-reports" "1:1" "$(q 'o.findings.length+":"+o.cleared')"
+assert_eq "export/clear-without-out-refused" "2:same" "$STATUS:$(cmp -s "$QUEUE" "$TMPROOT/before.jsonl" && echo same || echo changed)"
+run export --format json --clear --out "$TMPROOT/no-such-dir/bundle.json"
+assert_eq "export/clear-unwritable-out-keeps-queue" "same" "$(cmp -s "$QUEUE" "$TMPROOT/before.jsonl" && echo same || echo changed)"
+run export --format json --clear --out "$TMPROOT/bundle.json"
+assert_eq "export/clear-reports" "1:1" "$(q 'o.exported+":"+o.cleared')"
+assert_eq "export/clear-bundle-on-disk" "1" "$(grep -c 'brain-fp-e01' "$TMPROOT/bundle.json")"
 assert_eq "export/clear-keeps-malformed" "not json" "$(cat "$QUEUE")"
 run export --format yaml
 assert_eq "export/bad-format-refused" "2" "$STATUS"

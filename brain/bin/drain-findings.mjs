@@ -11,7 +11,7 @@
 //   node drain-findings.mjs search
 //   node drain-findings.mjs plan [--open <fingerprint>=<KEY> ...]
 //   node drain-findings.mjs done <fingerprint> ...
-//   node drain-findings.mjs export [--format md|json] [--hash] [--clear]
+//   node drain-findings.mjs export [--format md|json] [--hash] [--out <file>] [--clear]
 //
 // Destination (INNOV-493): brain.json's `findings` ({type, project|team}, same
 // shape as `tracker`); when absent, `tracker`, so a vault can route findings
@@ -31,7 +31,7 @@
 //   vault that cannot file anywhere. Only the queue's own fields (class, repo,
 //   fingerprint, count, first/last seen, plugin_version, evidence), never file
 //   contents. --hash replaces the repo name and path-like evidence tokens with
-//   salted hashes; --clear removes the exported lines. By default the queue is
+//   salted hashes; --clear (needs --out, written first) removes the exported lines. By default the queue is
 //   untouched. Needs no tracker.
 //
 // Malformed queue lines are never dropped; they are counted in `malformed`.
@@ -94,14 +94,17 @@ function removeLines(drop) {
 const PATHY = /[^\s,;'"()<>[\]]*[\\/][^\s,;'"()<>[\]]*|\b[\w-]+\.[a-z][a-z0-9]{0,7}\b/gi;
 
 function exportBundle(args) {
-  let format = 'md', hash = false, clear = false;
+  let format = 'md', hash = false, clear = false, file = null;
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--format') format = args[++i];
     else if (args[i] === '--hash') hash = true;
     else if (args[i] === '--clear') clear = true;
+    else if (args[i] === '--out') { file = args[++i]; if (!file) usage('--out takes a file path'); }
     else usage(`unexpected argument ${args[i]}`);
   }
   if (format !== 'md' && format !== 'json') usage('--format takes md or json');
+  // A cleared line then exists only in the bundle, so the bundle goes to disk first.
+  if (clear && !file) usage('--clear needs --out <file>');
   // Salted per export: a bare sha of a repo name is reversed by guessing names.
   const salt = randomBytes(16).toString('hex');
   const h = (s) => 'h-' + createHash('sha256').update(salt + s).digest('hex').slice(0, 10);
@@ -119,16 +122,20 @@ function exportBundle(args) {
       first_seen: v(f.first_seen), last_seen: v(f.last_seen), plugin_version: v(f.plugin_version) };
   });
   const bundle = { exported_at: new Date().toISOString(), hashed: hash, malformed: q.malformed, findings };
-  if (clear) bundle.cleared = removeLines(new Set(findings.map(f => f.fingerprint))).removed;
-  if (format === 'json') return out(bundle);
-  const md = [`# Brain plugin findings export`, '', `Exported ${bundle.exported_at}; ${findings.length} finding(s)` +
-    `${hash ? ', repo names and paths hashed' : ''}${q.malformed ? `, ${q.malformed} malformed line(s) not exported` : ''}` +
-    `${clear ? `; ${bundle.cleared} cleared from the queue` : ''}.`];
-  for (const f of findings) {
-    md.push('', `## ${f.class} in ${f.repo}`, '', `- Fingerprint: ${f.fingerprint}`, `- Count: ${f.count}`,
-      `- First seen: ${f.first_seen}`, `- Last seen: ${f.last_seen}`, `- Plugin version: ${f.plugin_version}`, `- Evidence: ${f.evidence}`);
+  let text = JSON.stringify(bundle, null, 2) + '\n';
+  if (format === 'md') {
+    const md = [`# Brain plugin findings export`, '', `Exported ${bundle.exported_at}; ${findings.length} finding(s)` +
+      `${hash ? ', repo names and paths hashed' : ''}${q.malformed ? `, ${q.malformed} malformed line(s) not exported` : ''}.`];
+    for (const f of findings) {
+      md.push('', `## ${f.class} in ${f.repo}`, '', `- Fingerprint: ${f.fingerprint}`, `- Count: ${f.count}`,
+        `- First seen: ${f.first_seen}`, `- Last seen: ${f.last_seen}`, `- Plugin version: ${f.plugin_version}`, `- Evidence: ${f.evidence}`);
+    }
+    text = md.join('\n') + '\n';
   }
-  process.stdout.write(md.join('\n') + '\n');
+  if (!file) return process.stdout.write(text);
+  writeFileSync(file, text); // throws before anything is cleared
+  out({ state: 'exported', out: file, exported: findings.length,
+    cleared: clear ? removeLines(new Set(findings.map(f => f.fingerprint))).removed : 0 });
 }
 
 const v = (x) => (x === undefined || x === null || x === '' ? 'unknown' : String(x));
@@ -191,5 +198,5 @@ if (verb === 'search' || verb === 'plan') {
 } else if (verb === 'export') {
   exportBundle(rest);
 } else {
-  usage('usage: drain-findings.mjs search | plan [--open <fingerprint>=<KEY> ...] | done <fingerprint> ... | export [--format md|json] [--hash] [--clear]');
+  usage('usage: drain-findings.mjs search | plan [--open <fingerprint>=<KEY> ...] | done <fingerprint> ... | export [--format md|json] [--hash] [--out <file>] [--clear]');
 }
