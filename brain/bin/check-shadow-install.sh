@@ -16,7 +16,9 @@
 #   - installed_plugins.json records: scope "user" everywhere; scope
 #     "project"/"local" only when the record's projectPath is this project;
 #   - enabledPlugins === true in user ~/.claude/settings.json, the project's
-#     .claude/settings.json, or its .claude/settings.local.json;
+#     .claude/settings.json, or its .claude/settings.local.json, when an install
+#     record at that scope or a cached copy backs it (INNOV-492: a key nothing
+#     installs is a STALE-ENABLE advisory, not a live install);
 #   minus any key set enabledPlugins === false at that same scope.
 # One entry per (key, scope). The marketplace cache is a VERSION source for a
 # settings-only entry, never an install source — a leftover cache dir alone is
@@ -36,7 +38,9 @@
 # registered brain-family marketplace no live install comes from, when more than
 # one is registered (INNOV-336). Registered = known_marketplaces.json or
 # extraKnownMarketplaces; brain-family = its clone lists a brain-family plugin,
-# else its name. Inert, so it never changes the exit code.
+# else its name. Inert, so it never changes the exit code. Likewise a
+# "STALE-ENABLE: WARN" advisory (stdout) names each settings file that enables a
+# brain-family key nothing installs, with "delete the key" as the remedy (INNOV-492).
 set -uo pipefail
 
 CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
@@ -74,11 +78,13 @@ LIVE="$(node -e '
   const real = f => { try { return norm(fs.realpathSync(f)); } catch (e) { return norm(f); } };
   const userSettings = path.join(claudeDir, "settings.json");
   const projectSettings = path.join(project, ".claude", "settings.json");
+  const localSettings = path.join(project, ".claude", "settings.local.json");
   const settings = {
     user: readJson(userSettings),
     project: real(projectSettings) === real(userSettings) ? null : readJson(projectSettings),
-    local: readJson(path.join(project, ".claude", "settings.local.json")),
+    local: readJson(localSettings),
   };
+  const settingsFile = { user: userSettings, project: projectSettings, local: localSettings };
   const enabled = (scope, k) => ((settings[scope] || {}).enabledPlugins || {})[k];
 
   const live = new Map(); // "key\tscope" -> {version, where}
@@ -102,8 +108,14 @@ LIVE="$(node -e '
       if (on !== true) continue;
       const recs = Array.isArray(installed[k]) ? installed[k] : [];
       const cached = cacheDirs(k).map(p => path.basename(p)).pop() || "";
-      const v = (recs.find(r => (r.scope || "user") === scope) || {}).version || cached;
-      add(k, scope, v, scope === "user" ? "" : project, "");
+      const rec = recs.find(r => (r.scope || "user") === scope);
+      // INNOV-492: no record at this scope and no cached copy => nothing installs
+      // it. A leftover key, not a live install: advise deleting it, never uninstall.
+      if (!rec && !cached) {
+        if (isBrain(k, "")) console.log(["STALE", k, settingsFile[scope].replace(/\\/g, "/")].join("\t"));
+        continue;
+      }
+      add(k, scope, (rec || {}).version || cached, scope === "user" ? "" : project, "");
     }
   }
   for (const [id, { version, where }] of live) console.log([id, version || "?", where].join("\t"));
@@ -134,8 +146,18 @@ LIVE="$(node -e '
 # A stale brain-family marketplace registration is inert, so it is an advisory
 # on stdout under any verdict, never a SHADOWED (INNOV-336).
 MARKETS="$(printf '%s\n' "$LIVE" | grep '^MP	')"
-LIVE="$(printf '%s\n' "$LIVE" | grep -v '^MP	')"
+STALES="$(printf '%s\n' "$LIVE" | grep '^STALE	')"
+LIVE="$(printf '%s\n' "$LIVE" | grep -v -e '^MP	' -e '^STALE	')"
 market_note() {
+  # INNOV-492: an enabledPlugins key nothing installs is not a shadow; the fix
+  # is deleting the key, which `claude plugin uninstall` cannot do.
+  if [[ -n "$STALES" ]]; then
+    while IFS=$'\t' read -r _ key file; do
+      echo "STALE-ENABLE: WARN - $file enables $key, but nothing installs it"
+      echo "  No install record at that scope and no cached copy, so it is not live."
+      echo "  remove: delete \"$key\" from enabledPlugins in $file"
+    done <<<"$STALES"
+  fi
   [[ -n "$MARKETS" ]] || return 0
   while IFS=$'\t' read -r _ name where; do
     echo "STALE-MARKETPLACE: WARN - $name is a second brain-family marketplace registration ($where)"
