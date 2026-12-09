@@ -108,7 +108,10 @@ LIVE="$(node -e '
       if (on !== true) continue;
       const recs = Array.isArray(installed[k]) ? installed[k] : [];
       const cached = cacheDirs(k).map(p => path.basename(p)).pop() || "";
-      const rec = recs.find(r => (r.scope || "user") === scope);
+      // Same liveness rule as the record loop: a project/local record backs this
+      // enable only when it is for this project (or records no path).
+      const rec = recs.find(r => (r.scope || "user") === scope &&
+        (scope === "user" || !r.projectPath || norm(r.projectPath) === norm(project)));
       // INNOV-492: no record at this scope and no cached copy => nothing installs
       // it. A leftover key, not a live install: advise deleting it, never uninstall.
       if (!rec && !cached) {

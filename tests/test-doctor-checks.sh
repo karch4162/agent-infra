@@ -765,6 +765,12 @@ printf '{ "enabledPlugins": { "brain@brain-marketplace": true } }\n' >"$PROJ/.cl
 run_shadow
 assert_eq "shadow/record-no-cache-exit-1" "1" "$STATUS" "$(evidence)"
 assert_not_contains "shadow/record-no-cache-not-stale" "STALE-ENABLE" "$(out_all)" "$(evidence)"
+# A record at that scope for ANOTHER project does not back this one's enable.
+mk_shadow "$USER_REC, \"brain@brain-marketplace\": [ { \"scope\": \"local\", \"projectPath\": \"/somewhere/else\", \"installPath\": \"/x/b\", \"version\": \"0.2.20\" } ]"
+printf '{ "enabledPlugins": { "brain@brain-marketplace": true } }\n' >"$PROJ/.claude/settings.local.json"
+run_shadow
+assert_eq "shadow/other-project-record-exit-0" "0" "$STATUS" "$(evidence)"
+assert_contains "shadow/other-project-record-stale" "STALE-ENABLE: WARN - $PROJ_N/.claude/settings.local.json enables brain@brain-marketplace" "$(out_all)" "$(evidence)"
 # Only a dangling enable, nothing live => SKIPPED, and the advisory still shows.
 mk_shadow ""
 printf '{ "enabledPlugins": { "brain@brain-marketplace": true } }\n' >"$PROJ/.claude/settings.local.json"
