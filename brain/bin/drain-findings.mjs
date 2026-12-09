@@ -72,7 +72,8 @@ function readQueue() {
 function readTracker() {
   try {
     const b = JSON.parse(readFileSync(join(vault, 'brain.json'), 'utf8').replace(/^﻿/, ''));
-    const from = b.findings ? 'findings' : 'tracker';
+    // Presence, not truthiness: a findings key set to null/"" must not fall back to the wave board.
+    const from = Object.hasOwn(b, 'findings') ? 'findings' : 'tracker';
     const t = b[from];
     if (t?.type === 'none') return { state: 'none', tracker: t, from };
     if (t?.type === 'jira' && t.project) return { state: 'ready', tracker: t, from };

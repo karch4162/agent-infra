@@ -143,6 +143,11 @@ brain_json '{"tracker": {"type": "jira", "project": "INNOV"}, "findings": {"type
 line aaa111 mis-scoped-graph >"$QUEUE"
 run plan
 assert_eq "findings/none-overrides-tracker" "none:undefined" "$(q 'o.state')":"$(q 'String(o.actions)')"
+new_vault
+brain_json '{"tracker": {"type": "jira", "project": "INNOV"}, "findings": null}'
+line aaa111 mis-scoped-graph >"$QUEUE"
+run search
+assert_eq "findings/present-but-null-never-falls-back" "no-tracker" "$(q 'o.state')"
 # negative control: no findings key drains to tracker exactly as before
 new_vault "$JIRA"
 line aaa111 mis-scoped-graph >"$QUEUE"
