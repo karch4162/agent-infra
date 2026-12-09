@@ -1071,9 +1071,20 @@ assert_contains "behind/fresh-fetch-age" "as of a fetch 0 days ago" "$(out_all)"
 
 set_fetch_age "$SRC" 8
 run_mirror --behind
+# INNOV-494: 0 counted from a stale fetch is unknown, not behind.
+assert_eq "behind/stale-fetch-zero-exit-0" "0" "$STATUS" "$(evidence)"
+assert_prefix "behind/stale-fetch-zero-verdict" "STALE-FETCH brain-plugin " "$(first_line "$BOX/out.txt")" "$(evidence)"
+assert_contains "behind/stale-fetch-zero-wording" "source clone not fetched in 8 days" "$(out_all)" "$(evidence)"
+assert_not_contains "behind/stale-fetch-zero-no-at-least-0" "at least 0" "$(out_all)" "$(evidence)"
+# Above 0 it stays a lower bound.
+gcommit "$SRC" pkg/a
+git -C "$SRC" update-ref refs/remotes/origin/development HEAD
+set_fetch_age "$SRC" 8
+run_mirror --behind
 assert_eq "behind/stale-fetch-exit-1" "1" "$STATUS" "$(evidence)"
 assert_prefix "behind/stale-fetch-verdict" "BEHIND brain-plugin " "$(first_line "$BOX/out.txt")" "$(evidence)"
-assert_contains "behind/stale-fetch-lower-bound" "at least 0 commits behind origin/development as of a fetch 8 days ago" "$(out_all)" "$(evidence)"
+assert_contains "behind/stale-fetch-lower-bound" "at least 1 commit behind origin/development as of a fetch 8 days ago" "$(out_all)" "$(evidence)"
+built_at "$(git -C "$SRC" rev-parse HEAD)"
 
 # No FETCH_HEAD: the count is still measured and reported, with the age unknown.
 rm -f "$SRC/.git/FETCH_HEAD"

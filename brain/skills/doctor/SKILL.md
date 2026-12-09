@@ -59,6 +59,7 @@ Resolve the vault as `$BRAIN_ROOT` (else cwd). **Pinned graphify version: `0.9.7
    - **`CURRENT <name>` →** ✅ 0 commits behind.
    - **`BEHIND <name>` →** ⚠️ N commits behind `origin/<branch>`. **Advisory, no scripted repair** — the remedy is a rebuild from that branch and a sync.
    - **`OFF-BRANCH <name>` →** ⚠️ the build commit is not on `origin/<branch>` at all (a mirror published before the INNOV-353 gate existed). Same remedy.
+   - **`STALE-FETCH <name>` →** ⚠️ 0 commits counted, but the source clone has not been fetched in N days, so the age is unknown, not current. The remedy is a fetch in that checkout, then re-run the check.
    - **`SKIPPED <name> - <reason>` →** ⚠️ "skipped — <reason>", never ✅ (no checkout on this machine, no or unknown `built_at_commit`, no `origin/<branch>`, shallow clone). Never a failure.
 
    The count runs from the resolved path with `-- .`, so a `subPath` mirror counts only commits under its own root. It never fetches: it measures what the checkout last fetched. Skip if check 4 failed.
