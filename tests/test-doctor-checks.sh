@@ -737,12 +737,46 @@ mk_shadow "$USER_REC, \"tray-brain@tray-brain-marketplace\": [ { \"scope\": \"pr
 run_shadow
 assert_eq "shadow/other-project-exit-0" "0" "$STATUS" "$(evidence)"
 
-# --- 32. enabled only in the project's settings.json still counts -----------
+# --- 32. enabled only in the project's settings.json, with a cached copy, counts
 mk_shadow "$USER_REC"
+mkdir -p "$CFG/plugins/cache/tray-brain-marketplace/tray-brain/0.2.33"
 printf '{ "enabledPlugins": { "tray-brain@tray-brain-marketplace": true } }\r\n' >"$PROJ/.claude/settings.json"
 run_shadow
 assert_eq "shadow/project-settings-exit-1" "1" "$STATUS" "$(evidence)"
-assert_contains "shadow/project-settings-scope" "tray-brain@tray-brain-marketplace ? (project scope" "$(out_all)" "$(evidence)"
+assert_contains "shadow/project-settings-scope" "tray-brain@tray-brain-marketplace 0.2.33 (project scope" "$(out_all)" "$(evidence)"
+assert_contains "shadow/project-settings-uninstall" "claude plugin uninstall tray-brain@tray-brain-marketplace --scope project" "$(out_all)" "$(evidence)"
+assert_not_contains "shadow/project-settings-not-stale" "STALE-ENABLE" "$(out_all)" "$(evidence)"
+
+# --- 32a. INNOV-492: an enable nothing installs (no record at that scope, no
+# cached copy) is not a live install: OK plus a STALE-ENABLE advisory that names
+# the settings file and says to delete the key, never `claude plugin uninstall`.
+# 32 above is the negative control: the same enable with a cached copy is SHADOWED.
+mk_shadow "$USER_REC"
+printf '{\r\n  "enabledPlugins": { "brain@brain-marketplace": true }\r\n}\r\n' >"$PROJ/.claude/settings.json"
+run_shadow
+assert_eq "shadow/stale-enable-exit-0" "0" "$STATUS" "$(evidence)"
+assert_prefix "shadow/stale-enable-ok" "SHADOW-INSTALL: OK - one brain-family plugin live here: brain@agent-infra 0.2.36 (user scope)" "$(first_line "$BOX/out.txt")" "$(evidence)"
+assert_contains "shadow/stale-enable-note" "STALE-ENABLE: WARN - $PROJ_N/.claude/settings.json enables brain@brain-marketplace, but nothing installs it" "$(out_all)" "$(evidence)"
+assert_contains "shadow/stale-enable-remedy" "delete \"brain@brain-marketplace\" from enabledPlugins in $PROJ_N/.claude/settings.json" "$(out_all)" "$(evidence)"
+assert_not_contains "shadow/stale-enable-no-uninstall" "claude plugin uninstall" "$(out_all)" "$(evidence)"
+# A record at that scope is an install even with no cached copy => still SHADOWED.
+mk_shadow "$USER_REC, \"brain@brain-marketplace\": [ { \"scope\": \"local\", \"projectPath\": \"@PROJ@\", \"installPath\": \"/x/b\", \"version\": \"0.2.20\" } ]"
+printf '{ "enabledPlugins": { "brain@brain-marketplace": true } }\n' >"$PROJ/.claude/settings.local.json"
+run_shadow
+assert_eq "shadow/record-no-cache-exit-1" "1" "$STATUS" "$(evidence)"
+assert_not_contains "shadow/record-no-cache-not-stale" "STALE-ENABLE" "$(out_all)" "$(evidence)"
+# A record at that scope for ANOTHER project does not back this one's enable.
+mk_shadow "$USER_REC, \"brain@brain-marketplace\": [ { \"scope\": \"local\", \"projectPath\": \"/somewhere/else\", \"installPath\": \"/x/b\", \"version\": \"0.2.20\" } ]"
+printf '{ "enabledPlugins": { "brain@brain-marketplace": true } }\n' >"$PROJ/.claude/settings.local.json"
+run_shadow
+assert_eq "shadow/other-project-record-exit-0" "0" "$STATUS" "$(evidence)"
+assert_contains "shadow/other-project-record-stale" "STALE-ENABLE: WARN - $PROJ_N/.claude/settings.local.json enables brain@brain-marketplace" "$(out_all)" "$(evidence)"
+# Only a dangling enable, nothing live => SKIPPED, and the advisory still shows.
+mk_shadow ""
+printf '{ "enabledPlugins": { "brain@brain-marketplace": true } }\n' >"$PROJ/.claude/settings.local.json"
+run_shadow
+assert_prefix "shadow/stale-only-skipped" "SHADOW-INSTALL: SKIPPED" "$(first_line "$BOX/out.txt")" "$(evidence)"
+assert_contains "shadow/stale-only-note" "STALE-ENABLE: WARN - $PROJ_N/.claude/settings.local.json enables brain@brain-marketplace" "$(out_all)" "$(evidence)"
 
 # --- 32b. INNOV-421: project dir == $HOME => its .claude/settings.json IS the
 # user settings file; counting it at both scopes invented a project install.
