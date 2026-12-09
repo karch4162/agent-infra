@@ -471,6 +471,59 @@ android_layouts() { # repo_root graph_path name
   return 0
 }
 
+# --- THE CROSS-LANGUAGE CALL PASS (INNOV-486) --------------------------------
+# graphify links a Java<->Kotlin call by name alone (INFERRED), so a common name
+# becomes a magnet. cross-lang-calls.mjs drops the links that cannot be right. It
+# reads source from the graph's built_at_commit (git cat-file), not the working
+# tree, so it needs no HEAD gate. Gated on the graph holding both a .java and a
+# .kt node, not on res/layout: a mixed module without layouts is still pruned.
+# Same polarity as the layout pass: a failure warns and publishes the graph as
+# graphify built it.
+CROSS_LANG_CALLS="$SCRIPT_DIR/cross-lang-calls.mjs"
+
+cross_lang_calls() { # repo_root graph_path name
+  local out="" rc=0 first=""
+  grep -q '"source_file": *"[^"]*\.java"' "$2" 2>/dev/null && grep -q '"source_file": *"[^"]*\.kt"' "$2" 2>/dev/null || return 0
+  out="$(node "$CROSS_LANG_CALLS" "$1" --graph "$2" 2>&1)" || rc=$?
+  first="${out%%$'\n'*}"
+  case "$first:$rc" in
+    "CROSS-LANG-CALLS: OK"*:0 | "CROSS-LANG-CALLS: SKIPPED"*:0)
+      printf '%s\n' "$first" >&2 ;;
+    *)
+      {
+        echo "warn: the cross-language call pass did not complete for $3 — publishing its graph with every inferred Java/Kotlin call link."
+        [[ -n "$out" ]] && printf '  %s\n' "$first"
+        echo "  Fix $CROSS_LANG_CALLS (or node), then re-run this sync."
+      } >&2 ;;
+  esac
+  return 0
+}
+
+# brain-inputs.json (graph-inputs.mjs recordGraph) pins graphHash to the bytes
+# graphify wrote, and graphStatus reads any other bytes as stale. The passes above
+# are part of the build, so when THEY changed the graph the record is moved to the
+# post-pass bytes. Only then: a record that already disagreed with the pre-pass
+# graph is real staleness and is left for graphStatus to report.
+graph_sha256() { # file -> hex, or empty when node cannot answer
+  node -e 'process.stdout.write(require("crypto").createHash("sha256").update(require("fs").readFileSync(process.argv[1])).digest("hex"))' "$1" 2>/dev/null || true
+}
+rerecord_graph_hash() { # graphify-out dir, pre-pass hash
+  local post=""
+  [[ -f "$1/brain-inputs.json" && -n "$2" ]] || return 0
+  post="$(graph_sha256 "$1/graph.json")"
+  [[ -n "$post" && "$post" != "$2" ]] || return 0
+  node -e '
+    const fs = require("fs"), [file, pre, post] = process.argv.slice(1);
+    const r = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (r.graphHash !== pre) process.exit(0);
+    r.graphHash = post;
+    const tmp = file + "." + process.pid + ".tmp";
+    fs.writeFileSync(tmp, JSON.stringify(r, null, 2) + "\n", { flag: "wx" });
+    fs.renameSync(tmp, file);
+  ' "$1/brain-inputs.json" "$2" "$post" 2>/dev/null || echo "warn: could not re-record graphHash in $1/brain-inputs.json after the post-build passes; graph status will read stale until the next graph build." >&2
+  return 0
+}
+
 # --- THE PROVENANCE GATE (INNOV-353) ----------------------------------------
 # provenance_check and the reference-branch map live in lib/provenance.sh (the
 # rationale is there too), shared with doctor's check-mirror-source.sh --behind.
@@ -549,7 +602,10 @@ for repo in "${repos[@]}"; do
   # and a graphify rebuild that only dropped the layout nodes reads up-to-date.
   # android_layouts itself refuses to run when the checkout is not at the graph's
   # built_at_commit, so a graph is never augmented from a tree it was not built from.
+  pre_pass_hash="$(graph_sha256 "$src/graph.json")"
   android_layouts "$repo" "$src/graph.json" "$name"
+  cross_lang_calls "$repo" "$src/graph.json" "$name"
+  rerecord_graph_hash "$src" "$pre_pass_hash"
   if [[ -f "$dst/graph.json" ]] && cmp -s "$src/graph.json" "$dst/graph.json"; then
     echo "up-to-date: $name"
     continue

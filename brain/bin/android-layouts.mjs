@@ -423,6 +423,23 @@ export function augment(graph, buildDir, readText = (p) => readFileSync(p, 'utf8
   };
 }
 
+// Write `graph` back over `graphPath` in the input's own format (newline style,
+// ASCII escaping, trailing newline), atomically and only when the bytes change.
+// Shared with cross-lang-calls.mjs. Returns 'unchanged' | 'dry run' | 'written'.
+export function writeGraph(graphPath, text, graph, dryRun = false) {
+  const nl = /\r\n/.test(text.slice(0, 4096)) ? '\r\n' : '\n';
+  const ascii = !/[^\x00-\x7f]/.test(text);
+  const trailing = /\r?\n$/.test(text) ? nl : '';
+  const out = dumpPyJson(graph, { nl, ascii }) + trailing;
+  if (out === text) return 'unchanged';
+  if (dryRun) return 'dry run';
+  // Unguessable name, created exclusively: never writes through a planted file or symlink.
+  const tmp = `${graphPath}.${randomBytes(8).toString('hex')}.tmp`;
+  writeFileSync(tmp, out, { flag: 'wx' });
+  renameSync(tmp, graphPath);
+  return 'written';
+}
+
 function main(argv) {
   let buildDir = '', graphPath = '', dryRun = false;
   for (let i = 0; i < argv.length; i++) {
@@ -447,21 +464,7 @@ function main(argv) {
     console.log(`ANDROID-LAYOUTS: SKIPPED - no src/main/res/layout*/*.xml under ${buildDir}; graph left as it was`);
     return 0;
   }
-  const nl = /\r\n/.test(text.slice(0, 4096)) ? '\r\n' : '\n';
-  const ascii = !/[^\x00-\x7f]/.test(text);
-  const trailing = /\r?\n$/.test(text) ? nl : '';
-  const out = dumpPyJson(graph, { nl, ascii }) + trailing;
-  let state = 'unchanged';
-  if (out !== text) {
-    if (dryRun) state = 'dry run';
-    else {
-      // Unguessable name, created exclusively: never writes through a planted file or symlink.
-      const tmp = `${graphPath}.${randomBytes(8).toString('hex')}.tmp`;
-      writeFileSync(tmp, out, { flag: 'wx' });
-      renameSync(tmp, graphPath);
-      state = 'written';
-    }
-  }
+  const state = writeGraph(graphPath, text, graph, dryRun);
   console.log(`ANDROID-LAYOUTS: OK - ${stats.layouts} layout(s), ${stats.variants} variant(s), ${stats.codeEdges} code->layout, ${stats.viewEdges} layout->view, ${stats.includeEdges} include edge(s) (${state})`);
   return 0;
 }
