@@ -34,6 +34,10 @@
 #       # `-- .` runs from the resolved path, so a subPath mirror counts only the
 #       # commits under its own root; without a subPath it is the whole repo.
 #       # Never fetches: it measures what the checkout last fetched.
+#   BRAIN_ROOT=<vault> bash check-mirror-source.sh --behind --ref <ref> [<name>...]
+#       # the same, but the mirrors and their graph.json are read from the
+#       # vault's <ref> (resume passes origin/<default>, INNOV-494), not the
+#       # worktree: a checkout behind origin still holds graphs CI has rebuilt.
 #
 # Contract — ONE line per mirror on stdout; the FIRST TOKEN is the verdict:
 #   OK <name> <path>          source has graphify-out/graph.json
@@ -49,6 +53,9 @@
 #                              unknown" when no FETCH_HEAD exists)
 #   BEHIND <name> - ...       N commit(s) behind origin/<branch>; a stale fetch
 #                              reports this as "at least N" instead
+#   STALE-FETCH <name> - ...  0 counted, but the source clone was last fetched
+#                              more than MIRROR_FETCH_STALE_DAYS ago: unknown,
+#                              not behind (INNOV-494)
 #   OFF-BRANCH <name> - ...   build commit is not on origin/<branch> at all
 #   SKIPPED <name> - <reason> unverifiable (no checkout, no/unknown commit, no
 #                             origin ref, shallow clone): never fails doctor
@@ -62,17 +69,38 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 CHECKOUT=""
 BEHIND=0
+REF=""
 NAMES=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --checkout) CHECKOUT="${2:-}"; shift 2 || shift ;;
     --behind)   BEHIND=1; shift ;;
+    --ref)      REF="${2:-}"; shift 2 || shift ;;
     --)         shift; while [[ $# -gt 0 ]]; do NAMES+=("$1"); shift; done ;;
     *)          NAMES+=("$1"); shift ;;
   esac
 done
 
-if [[ ! -d "$VAULT/graphify" ]]; then
+# --ref only means something to --behind: the other modes look at source checkouts.
+[[ $BEHIND -eq 1 ]] || REF=""
+# Vault reads at $REF. MSYS_NO_PATHCONV only on these calls, from inside the vault
+# (resume-brief.sh explains why it must not be exported).
+ref_git() { (cd "$VAULT" && MSYS_NO_PATHCONV=1 git "$@") 2>/dev/null; }
+has_mirror_dir() { # name
+  if [[ -n "$REF" ]]; then [[ "$(ref_git cat-file -t "$REF:graphify/$1")" == "tree" ]]
+  else [[ -d "$VAULT/graphify/$1" ]]; fi
+}
+has_mirror_graph() { # name
+  if [[ -n "$REF" ]]; then ref_git cat-file -e "$REF:graphify/$1/graph.json"
+  else [[ -f "$VAULT/graphify/$1/graph.json" ]]; fi
+}
+
+if [[ -n "$REF" ]]; then
+  if ! has_mirror_dir ""; then
+    echo "SKIPPED - no graphify/ on $REF in '$VAULT' (not a vault, or no mirrors yet)"
+    exit 0
+  fi
+elif [[ ! -d "$VAULT/graphify" ]]; then
   echo "SKIPPED - no graphify/ under '$VAULT' (not a vault, or no mirrors yet)"
   exit 0
 fi
@@ -146,9 +174,9 @@ report() { # name
 
 # --behind: how old is what the vault already publishes? (INNOV-354)
 report_behind() { # name
-  local n="$1" src n_behind sha branch how _c fetch_state fetch_age fetch_suffix
-  if [[ ! -d "$VAULT/graphify/$n" ]]; then
-    echo "NO-MIRROR $n - no graphify/$n/ in the vault"
+  local n="$1" src n_behind sha branch how _c fetch_state fetch_age fetch_suffix graph
+  if ! has_mirror_dir "$n"; then
+    echo "NO-MIRROR $n - no graphify/$n/ in the vault${REF:+ at $REF}"
     return 0
   fi
   src="$(source_for "$n")"
@@ -156,11 +184,17 @@ report_behind() { # name
     echo "SKIPPED $n - no source checkout found on this machine (looked for '$src')"
     return 0
   fi
-  if [[ ! -f "$VAULT/graphify/$n/graph.json" ]]; then
-    echo "SKIPPED $n - graphify/$n/ has no graph.json"
+  if ! has_mirror_graph "$n"; then
+    echo "SKIPPED $n - graphify/$n/ has no graph.json${REF:+ at $REF}"
     return 0
   fi
-  provenance_check "$VAULT/graphify/$n/graph.json" "$src" "$n"
+  graph="$VAULT/graphify/$n/graph.json"
+  if [[ -n "$REF" ]]; then
+    # provenance_check parses a file; the blob goes to a temp file outside the vault.
+    graph="$REF_TMP/graph.json"
+    ref_git show "$REF:graphify/$n/graph.json" >"$graph"
+  fi
+  provenance_check "$graph" "$src" "$n"
   case "$PROV_VERDICT" in
     OK)
       read -r sha branch how <<<"$PROV_DETAIL"
@@ -179,7 +213,10 @@ report_behind() { # name
           [[ "$fetch_age" == "1" ]] || fetch_suffix="${fetch_suffix}s"
           fetch_suffix="$fetch_suffix ago"
         fi
-        if [[ "${fetch_state%%:*}" == "stale" ]]; then
+        if [[ "${fetch_state%%:*}" == "stale" && "$n_behind" == "0" ]]; then
+          # 0 from a fetch this old proves nothing either way (INNOV-494).
+          echo "STALE-FETCH $n - built at $sha, source clone not fetched in $fetch_age days, so 0 commits behind origin/$branch is unknown, not current ($how); fetch in $src to measure it"
+        elif [[ "${fetch_state%%:*}" == "stale" ]]; then
           echo "BEHIND $n - built at $sha, at least $n_behind $_c behind origin/$branch $fetch_suffix ($how); fetch, rebuild from $branch and sync to refresh it"
           FROZEN=1
         elif [[ "$n_behind" == "0" ]]; then
@@ -237,12 +274,23 @@ if [[ $BEHIND -eq 1 ]]; then
   # shellcheck source=lib/provenance.sh
   source "$SCRIPT_DIR/lib/provenance.sh"
   load_reference_branches
+  if [[ -n "$REF" ]]; then
+    REF_TMP="$(mktemp -d)"
+    trap 'rm -rf "$REF_TMP"' EXIT
+  fi
 fi
 
 MIRRORS=()
-for d in "$VAULT"/graphify/*/; do
-  [[ -d "$d" ]] && MIRRORS+=("$(basename "$d")")
-done
+if [[ -n "$REF" ]]; then
+  while IFS= read -r d; do
+    d="${d%$''}"
+    [[ -n "$d" ]] && MIRRORS+=("${d#graphify/}")
+  done < <(ref_git ls-tree -d --name-only "$REF" graphify/)
+else
+  for d in "$VAULT"/graphify/*/; do
+    [[ -d "$d" ]] && MIRRORS+=("$(basename "$d")")
+  done
+fi
 
 if [[ -n "$CHECKOUT" ]]; then
   want="$(norm_path "$CHECKOUT")"

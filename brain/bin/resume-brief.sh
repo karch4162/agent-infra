@@ -30,8 +30,10 @@
 #   resume-brief.sh --backlog    one "Harvest: ... · Drafts: ..." line, or nothing (INNOV-295)
 #   resume-brief.sh --prs        "Open PR #N (<age>h[, CONFLICTING]): <title> - <url>" per own
 #                                PR older than 12h or conflicting, or nothing (INNOV-389)
-#   resume-brief.sh --mirrors    check-mirror-source.sh --behind's BEHIND/OFF-BRANCH lines,
-#                                verbatim, one per stale mirror, or nothing (INNOV-428)
+#   resume-brief.sh --mirrors    check-mirror-source.sh --behind's BEHIND/OFF-BRANCH/
+#                                STALE-FETCH lines, verbatim, one per stale mirror, or
+#                                nothing (INNOV-428); mirrors read from the briefing
+#                                ref (INNOV-494)
 #   resume-brief.sh --version-gate   check-plugin-version.sh, output and exit code
 #                                passed through; with BRAIN_UNATTENDED=1 a behind
 #                                install adds "RESUME-GATE: UNATTENDED - ..." and
@@ -220,8 +222,12 @@ case "${1:-}" in
     # verbatim (that script owns the verdict and wording); current/skipped
     # mirrors print nothing.
     # Read-only and fetch-free like the rest of this helper; context, never a gate.
-    BRAIN_ROOT="$VAULT" bash "$BIN_DIR/check-mirror-source.sh" --behind 2>/dev/null |
-      sed -n 's/\r$//; /^BEHIND /p; /^OFF-BRANCH /p'
+    # INNOV-494: the mirrors are read from the briefing ref like hot.md, so a
+    # checkout behind origin does not report mirrors CI already rebuilt; the
+    # worktree only when the brief itself falls back to it. STALE-FETCH (a 0
+    # count from a long-unfetched source clone) is relayed too: unknown, not current.
+    BRAIN_ROOT="$VAULT" bash "$BIN_DIR/check-mirror-source.sh" --behind ${REF:+--ref "$REF"} 2>/dev/null |
+      sed -n 's/\r$//; /^BEHIND /p; /^OFF-BRANCH /p; /^STALE-FETCH /p'
     exit 0
     ;;
   --version-gate)

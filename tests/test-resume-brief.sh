@@ -418,10 +418,19 @@ src_commit() { # dir
   git -C "$1" -c user.email=t@example.invalid -c user.name=t commit -qm c >/dev/null 2>&1
   git -C "$1" update-ref refs/remotes/origin/main HEAD
 }
-mirror_at() { # name nl  — vault mirror built at its source's current HEAD
-  mkdir -p "$VAULT/graphify/$1"
+mirror_at() { # name nl  — mirror built at its source's current HEAD, PUBLISHED:
+  # committed on origin/<default> (as CI does) and fetched. The vault's checkout
+  # does not move, so its worktree copy stays whatever it was (INNOV-494).
+  mkdir -p "$SEED/graphify/$1"
   printf "{\"built_at_commit\": \"%s\",$2\"nodes\": [], \"links\": []}$2" \
-    "$(git -C "$BOX/repos/$1" rev-parse HEAD)" >"$VAULT/graphify/$1/graph.json"
+    "$(git -C "$BOX/repos/$1" rev-parse HEAD)" >"$SEED/graphify/$1/graph.json"
+  git -C "$SEED" -c core.autocrlf=false add -A >/dev/null 2>&1
+  git -C "$SEED" -c core.autocrlf=false commit -q -m "mirror $1" >/dev/null 2>&1
+  git -C "$SEED" push -q origin HEAD >/dev/null 2>&1
+  git -C "$VAULT" fetch -q --prune origin >/dev/null 2>&1
+}
+set_fetch_age() { # repo age-in-days
+  node -e 'const fs = require("fs"); const when = new Date(Date.now() - Number(process.argv[2]) * 86400000); fs.writeFileSync(process.argv[1] + "/.git/FETCH_HEAD", "fetch\n"); fs.utimesSync(process.argv[1] + "/.git/FETCH_HEAD", when, when);' "$1" "$2"
 }
 new_src() { # name
   git init -q -b main "$BOX/repos/$1" >/dev/null 2>&1
@@ -466,6 +475,50 @@ status="$(run_mirrors)"
 assert_eq "mirrors/off-branch-exit-0" "0" "$status"
 assert_contains "mirrors/off-branch-relayed" "$(cat "$BOX/out.txt")" "OFF-BRANCH old - built at "
 assert_eq "mirrors/off-branch-one-line" "1" "$(grep -c . "$BOX/out.txt")"
+
+# --- INNOV-494: the mirror is read from origin/<default>, like hot.md. The vault
+# checkout holds an old copy (pulled once); CI has since republished the mirror
+# at the source's tip on origin. The brief must see the rebuilt one.
+new_vault
+new_src ci
+mirror_at ci '\r\n'
+git -C "$VAULT" pull -q --ff-only >/dev/null 2>&1
+old_sha="$(git -C "$BOX/repos/ci" rev-parse HEAD)"
+src_commit "$BOX/repos/ci"; src_commit "$BOX/repos/ci"
+mirror_at ci '\r\n'
+assert_contains "mirrors/ref-worktree-is-old" "$(cat "$VAULT/graphify/ci/graph.json")" "$old_sha"
+before="$(tree_state)"
+status="$(run_mirrors)"
+assert_eq "mirrors/ref-exit-0" "0" "$status"
+assert_eq "mirrors/ref-reads-rebuilt-mirror" "" "$(cat "$BOX/out.txt")"
+assert_eq "mirrors/ref-read-only" "$before" "$(tree_state)"
+# Negative control: the worktree read is exactly the old, wrong BEHIND.
+neg="$(cd "$BOX" && REPOS_DIR="$BOX/repos" BRAIN_ROOT="$VAULT" bash "$REPO_ROOT/brain/bin/check-mirror-source.sh" --behind 2>/dev/null)"
+assert_contains "mirrors/ref-negative-control" "$neg" "BEHIND ci - built at "
+assert_contains "mirrors/ref-negative-control-count" "$neg" "2 commits behind origin/main"
+
+# A mirror that exists only on origin (the checkout has no graphify/ at all) is
+# still measured.
+new_vault
+new_src only
+mirror_at only '\n'
+src_commit "$BOX/repos/only"
+status="$(run_mirrors)"
+assert_eq "mirrors/origin-only-exit-0" "0" "$status"
+assert_contains "mirrors/origin-only-listed" "$(cat "$BOX/out.txt")" "BEHIND only - built at "
+assert_eq "mirrors/origin-only-no-worktree-dir" "no" "$([[ -d "$VAULT/graphify" ]] && echo yes || echo no)"
+
+# --- a stale source fetch with 0 commits is unknown, not BEHIND: STALE-FETCH
+new_vault
+new_src sf
+mirror_at sf '\n'
+set_fetch_age "$BOX/repos/sf" 30
+status="$(run_mirrors)"
+out="$(cat "$BOX/out.txt")"
+assert_eq "mirrors/stale-fetch-exit-0" "0" "$status"
+assert_contains "mirrors/stale-fetch-relayed" "$out" "STALE-FETCH sf - "
+assert_contains "mirrors/stale-fetch-wording" "$out" "source clone not fetched in 30 days"
+assert_not_contains "mirrors/stale-fetch-not-behind" "$out" "BEHIND"
 
 echo
 echo "$PASSED passed, $FAILED failed"
