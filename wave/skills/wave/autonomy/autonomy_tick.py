@@ -360,7 +360,9 @@ class Tick:
         state = st.get("state") or ""
         if not state.startswith("done_") or st.get("priced_state") == state or not self.execute:
             return
-        spend_usd(path.parent)
+        usd, src = spend_usd(path.parent)
+        if usd is None and not src.startswith("unpriced"):   # no logs yet: retry next tick
+            return
         st["priced_state"] = state
         _write(path, st)
 

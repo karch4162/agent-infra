@@ -480,6 +480,9 @@ class SpendCap(unittest.TestCase):
 
             with mock.patch.object(Path, "home", return_value=home), \
                     mock.patch.dict(os.environ, {"USERPROFILE": str(home), "HOME": str(home)}):
+                proj.rmdir()
+                self.assertIsNone(tick("done_held"))   # no session logs yet: not marked priced
+                proj.mkdir()
                 say(2)
                 self.assertIsNone(tick("done_held", execute=False))   # a dry run writes nothing
                 self.assertEqual(tick("done_held"), 2.0)
