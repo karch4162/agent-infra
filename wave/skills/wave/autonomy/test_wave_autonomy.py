@@ -447,6 +447,49 @@ class SpendCap(unittest.TestCase):
         self.assertEqual(len(rep.picks), 0)   # $4.50 spent + ~$2.25/run would cross $6
         self.assertTrue(any(n.startswith("spend cap: $4.50 of $6.00") for n in rep.notices), rep.notices)
 
+    def test_tick_reprices_a_run_when_it_settles(self):
+        # INNOV-495: innov-469/472 kept cost_usd_last null and innov-429 kept day-one's $4.56;
+        # only the start-day spend check priced runs. The tick prices each final state once.
+        import autonomy_tick
+        with tempfile.TemporaryDirectory() as td:
+            home, repo = Path(td) / "home", Path(td) / "repo"
+            runs = repo / ".claude" / "wave" / "runs"
+            run = runs / "innov-2"
+            run.mkdir(parents=True)
+            (runs.parent / "config.env").write_text("WAVE_TRACKER=jira\n", encoding="utf-8")
+            wt = "C:/wt/innov-2"
+            (run / "usage.json").write_text(json.dumps({"cost_usd_last": None, "cost_source": "session logs"}), encoding="utf-8")
+            proj = home / ".claude" / "projects" / "C--wt-innov-2"
+            proj.mkdir(parents=True)
+
+            def say(n):   # n distinct turns of 50k output at $20/M: $1 each
+                (proj / "s.jsonl").write_text("".join(json.dumps(
+                    {"type": "assistant", "requestId": f"r{i}", "message": {"id": f"m{i}", "model": "claude-opus-5-5",
+                                                                           "usage": {"output_tokens": 50_000}}}) + "\n"
+                    for i in range(n)), encoding="utf-8")
+
+            def tick(state, execute=True):
+                (run / "status.json").write_text(json.dumps({**({} if not (run / "status.json").exists() else
+                                                               json.loads((run / "status.json").read_text(encoding="utf-8"))),
+                                                            "ticket_id": "INNOV-2", "agent": "claude", "runtime": "orca",
+                                                            "path": wt, "state": state, "pr_number": 2, "pr_closed": True}),
+                                                 encoding="utf-8")
+                t = autonomy_tick.Tick(repo=repo, execute=execute, log=lambda m: None)
+                t.reconcile()
+                return json.loads((run / "usage.json").read_text(encoding="utf-8"))["cost_usd_last"]
+
+            with mock.patch.object(Path, "home", return_value=home), \
+                    mock.patch.dict(os.environ, {"USERPROFILE": str(home), "HOME": str(home)}):
+                say(2)
+                self.assertIsNone(tick("done_held", execute=False))   # a dry run writes nothing
+                self.assertEqual(tick("done_held"), 2.0)
+                say(3)
+                self.assertEqual(tick("done_held"), 2.0)   # same final state: priced once, not every tick
+                self.assertEqual(tick("done_merged"), 3.0)  # held, then merged by a human: priced again
+                (home / ".claude" / "projects" / "top.jsonl").write_bytes((proj / "s.jsonl").read_bytes())
+                import run_spend
+                self.assertIsNone(run_spend.session_usd("", home))   # no path: not the whole projects folder
+
 
 class WaveRun(unittest.TestCase):
     """INNOV-443: one firing = one tick per allowlisted repo under machine-wide caps."""

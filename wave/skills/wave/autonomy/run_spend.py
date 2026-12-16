@@ -53,7 +53,7 @@ def projects_dir(worktree: str, home: Path | None = None) -> Path:
 def session_usd(worktree: str, home: Path | None = None) -> float | None:
     """Priced sum of the worktree's Claude session logs; None when there are none."""
     d = projects_dir(worktree, home)
-    if not d.is_dir():
+    if not worktree or not d.is_dir():   # no path would read the top of ~/.claude/projects
         return None
     seen: dict[str, float] = {}
     for f in d.glob("*.jsonl"):
