@@ -51,6 +51,7 @@ from daily_cap import ET, RunLock, record_start  # noqa: E402
 from grok_challenge import run_grok_challenge  # noqa: E402
 from model_roles import AGENT_MODEL, role_models  # noqa: E402
 from plan_step import run_plan_loop, write_plan_artifacts  # noqa: E402
+from run_spend import spend_usd  # noqa: E402
 from wave_run import stop_file  # noqa: E402
 from worker_runtime import DirectWorkerRuntime, OrcaWorkerRuntime, WorkerError, codex_inherits_all, orca_worker_state, _orca, build_claude_reviewer_cmd, build_codex_reviewer_cmd, _resolve_agent_bin, pid_alive  # noqa: E402
 
@@ -350,6 +351,20 @@ class Tick:
                     _write(path, st)
             if state == "done_held" and st.get("pr_number") and not st.get("pr_closed"):
                 self.recheck_held(path, st, ticket)
+            self.price_settled(path, st)
+
+    def price_settled(self, path: Path, st: dict[str, Any]) -> None:
+        """Price a run once per final state (INNOV-495). The daily spend check prices only runs
+        started today, so a run still working after it kept a low or null cost_usd_last. A state
+        set later in this tick (ci, merge) is priced by the next tick's reconcile."""
+        state = st.get("state") or ""
+        if not state.startswith("done_") or st.get("priced_state") == state or not self.execute:
+            return
+        usd, src = spend_usd(path.parent)
+        if usd is None and not src.startswith("unpriced"):   # no logs yet: retry next tick
+            return
+        st["priced_state"] = state
+        _write(path, st)
 
     def recheck_held(self, path: Path, st: dict[str, Any], ticket: str) -> None:
         """A held PR is the human's to merge. Once they do, the tick takes the run back so
