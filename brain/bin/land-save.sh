@@ -322,7 +322,18 @@ ensure_pr() {
 TIP="$HEAD_SHA"
 RESOLVED=""
 if ! g merge-base --is-ancestor "$BASE" "$HEAD_SHA"; then
-  g merge-tree --write-tree -z "$HEAD_SHA" "$BASE" >"$TMP/mt" 2>"$TMP/mt.err"
+  # GitHub's view of the merge (INNOV-503): no merge driver and no attribute from
+  # this checkout (worktree, info/attributes, global), so a local merge=union never
+  # "resolves" a path the resolver below would refuse. A scratch GIT_DIR has none
+  # of them; it writes into the vault's object store, and info/attributes outranks
+  # even --attr-source, so a flag on the vault's own repo cannot do this.
+  # Resolved first: a $(g ...) among the prefix assignments would see GIT_DIR.
+  objects="$(g rev-parse --path-format=absolute --git-path objects)"
+  base_sha="$(g rev-parse "$BASE")"
+  git init -q --bare "$TMP/nogit" >/dev/null 2>&1
+  GIT_DIR="$TMP/nogit" GIT_OBJECT_DIRECTORY="$objects" GIT_ATTR_NOSYSTEM=1 \
+    git -c core.attributesFile=/dev/null merge-tree --write-tree -z "$HEAD_SHA" "$base_sha" \
+    >"$TMP/mt" 2>"$TMP/mt.err"
   mt_rc=$?
   if [[ $mt_rc -gt 1 ]]; then
     skip "git $(g version | awk '{print $3}') could not run merge-tree --write-tree (needs 2.38+)" \
@@ -416,10 +427,8 @@ if ! g merge-base --is-ancestor "$BASE" "$HEAD_SHA"; then
     TREE="$(g write-tree)"
     unset GIT_INDEX_FILE
   else
-    # INNOV-503: clean HERE is not clean on GitHub. The vault's wiki/log.md
-    # merge=union resolves this merge locally, but GitHub runs no .gitattributes
-    # merge driver, so pushing the unmerged tip leaves the PR CONFLICTING. Push
-    # the merge commit, whose tree is merge-tree's first -z record.
+    # INNOV-503: push the merge commit even when it is clean, so GitHub merges
+    # exactly the tree judged here; its tree is merge-tree's first -z record.
     IFS= read -r -d '' TREE <"$TMP/mt"
   fi
   SIGN=""

@@ -350,6 +350,10 @@ assert_contains "unknown/reason-names-path" "$(cat "$GH_STATE/pr-1.comments" 2>/
 # Re-landing it by number from a clean clone changes nothing: same refusal, main untouched.
 RL="$BOX/relander"
 git clone -q "$ORIGIN" "$RL"; cfg "$RL"
+# The caller's own attributes never decide what lands: GitHub runs no merge driver,
+# and a local union on the note would otherwise "resolve" the conflict and merge it.
+printf '* merge=union\n' >"$RL/.git/info/attributes"
+printf '* merge=union\n' >"$RL/.gitattributes"
 LAND_IN="$RL" run_land --pr 1
 assert_contains "unknown/reland-left-open" "$(first)" "LAND: LEFT OPEN #1 - conflicts outside the known paths"
 assert_eq "unknown/reland-main-untouched" "$main_before" "$(origin_main)"
@@ -657,7 +661,7 @@ rl_index="$(git -C "$RL" ls-files -s | git hash-object --stdin)"
 LAND_IN="$RL" run_land --pr 1
 assert_eq "reland/exit-0" "0" "$ST" "$OUT"
 assert_eq "reland/verdict" "LAND: MERGED #1" "$(first)" "$OUT"
-[[ $ATTR -eq 1 ]] || assert_contains "reland/resolved-union" "$OUT" "resolved: wiki/log.md (union)"
+assert_contains "reland/resolved-union" "$OUT" "resolved: wiki/log.md (union)"
 assert_contains "reland/log-first" "$(origin_show wiki/log.md)" "first."
 assert_contains "reland/log-second" "$(origin_show wiki/log.md)" "second."
 assert_eq "reland/pr-merged" "merged" "$(cat "$GH_STATE/pr-1.state")"
