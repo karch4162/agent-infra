@@ -415,12 +415,18 @@ if ! g merge-base --is-ancestor "$BASE" "$HEAD_SHA"; then
     fi
     TREE="$(g write-tree)"
     unset GIT_INDEX_FILE
-    SIGN=""
-    [[ "$(g config --type=bool commit.gpgsign 2>/dev/null)" == true ]] && SIGN="-S"
-    TIP="$(g commit-tree ${SIGN:+"$SIGN"} "$TREE" -p "$HEAD_SHA" -p "$BASE" \
-      -m "Merge origin/$DEFAULT into $BRANCH" -m "land-save.sh resolved:$RESOLVED")" ||
-      skip "could not create the merge commit; nothing was pushed"
+  else
+    # INNOV-503: clean HERE is not clean on GitHub. The vault's wiki/log.md
+    # merge=union resolves this merge locally, but GitHub runs no .gitattributes
+    # merge driver, so pushing the unmerged tip leaves the PR CONFLICTING. Push
+    # the merge commit, whose tree is merge-tree's first -z record.
+    IFS= read -r -d '' TREE <"$TMP/mt"
   fi
+  SIGN=""
+  [[ "$(g config --type=bool commit.gpgsign 2>/dev/null)" == true ]] && SIGN="-S"
+  TIP="$(g commit-tree ${SIGN:+"$SIGN"} "$TREE" -p "$HEAD_SHA" -p "$BASE" \
+    -m "Merge origin/$DEFAULT into $BRANCH" -m "land-save.sh resolved:${RESOLVED:- nothing (a clean merge)}")" ||
+    skip "could not create the merge commit; nothing was pushed"
 fi
 
 # --- 5. push, PR, re-verify, merge --------------------------------------------

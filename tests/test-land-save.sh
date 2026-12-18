@@ -621,9 +621,17 @@ assert_contains "wt-dirty/skipped" "$(first)" "LAND: SKIPPED"
 assert_contains "wt-dirty/says-uncommitted" "$(first)" "uncommitted work"
 assert_eq "wt-dirty/main-unmoved" "$main_before" "$(git -C "$VAULT" rev-parse main)"
 
-for CRLF in 0 1; do
-echo "--- 15. [crlf$CRLF] --pr: a save PR left open, then another save lands; re-landed from another checkout (INNOV-503) ---"
+# ATTR=1 is a real vault: init seeds wiki/log.md merge=union, so the merge is clean
+# HERE while the stub (a bare repo, like GitHub) still conflicts. The merge commit
+# must be pushed either way; pushing the unmerged tip leaves the PR CONFLICTING.
+for combo in 0:0 0:1 1:1; do
+CRLF="${combo%%:*}"; ATTR="${combo#*:}"
+echo "--- 15. [crlf$CRLF-attr$ATTR] --pr: a save PR left open, then another save lands; re-landed from another checkout (INNOV-503) ---"
 new_sandbox
+if [[ $ATTR -eq 1 ]]; then
+  printf 'wiki/log.md merge=union\n' >"$VAULT/.gitattributes"
+  git -C "$VAULT" add .gitattributes; git -C "$VAULT" commit -q -m attrs; git -C "$VAULT" push -q origin main
+fi
 save_in "$VAULT" first
 GH_MERGE_ERR="GraphQL: At least 1 approving review is required" run_land
 assert_contains "reland/left-open-first" "$(first)" "LAND: LEFT OPEN #1 - merge blocked"
@@ -649,7 +657,7 @@ rl_index="$(git -C "$RL" ls-files -s | git hash-object --stdin)"
 LAND_IN="$RL" run_land --pr 1
 assert_eq "reland/exit-0" "0" "$ST" "$OUT"
 assert_eq "reland/verdict" "LAND: MERGED #1" "$(first)" "$OUT"
-assert_contains "reland/resolved-union" "$OUT" "resolved: wiki/log.md (union)"
+[[ $ATTR -eq 1 ]] || assert_contains "reland/resolved-union" "$OUT" "resolved: wiki/log.md (union)"
 assert_contains "reland/log-first" "$(origin_show wiki/log.md)" "first."
 assert_contains "reland/log-second" "$(origin_show wiki/log.md)" "second."
 assert_eq "reland/pr-merged" "merged" "$(cat "$GH_STATE/pr-1.state")"
@@ -660,7 +668,22 @@ assert_eq "reland/caller-branch-unmoved" "scratch" "$(git -C "$RL" rev-parse --a
 assert_eq "reland/caller-tree-untouched" "$rl_status" "$(git -C "$RL" status --porcelain)"
 assert_eq "reland/caller-index-untouched" "$rl_index" "$(git -C "$RL" ls-files -s | git hash-object --stdin)"
 done
-CRLF=0
+CRLF=0; ATTR=0
+
+echo "--- 15a. a save whose only divergence is log.md, on a vault with merge=union: the merge commit is pushed (INNOV-503) ---"
+new_sandbox
+printf 'wiki/log.md merge=union\n' >"$VAULT/.gitattributes"
+git -C "$VAULT" add .gitattributes; git -C "$VAULT" commit -q -m attrs; git -C "$VAULT" push -q origin main
+save_in "$VAULT" mine
+other_lands other
+wr "$VAULT/wiki/hot.md" '# Hot cache' '' 'focus other'
+git -C "$VAULT" commit -qam "fold hot"
+run_land
+# Negative control: before INNOV-503 the clean local merge was dropped, the unmerged
+# tip pushed, and the stub (like GitHub, no merge drivers) refused it: LEFT OPEN.
+assert_eq "union-clean/verdict" "LAND: MERGED #1" "$(first)" "$OUT"
+assert_contains "union-clean/log-mine" "$(origin_show wiki/log.md)" "mine."
+assert_contains "union-clean/log-other" "$(origin_show wiki/log.md)" "other."
 
 echo "--- 15b. --pr refuses what it must not land ---"
 new_sandbox
