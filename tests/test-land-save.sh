@@ -97,6 +97,15 @@ case "$1 $2" in
     [[ -z "${GH_ON_CREATE:-}" ]] || bash -c "$GH_ON_CREATE" >/dev/null 2>&1
     echo "https://github.com/o/vault/pull/$n"
     exit 0 ;;
+  "pr view")
+    n="$3"
+    [[ -f "$GH_STATE/pr-$n.head" ]] || { echo "no pull requests found" >&2; exit 1; }
+    st="$(cat "$GH_STATE/pr-$n.state" | tr a-z A-Z)"
+    printf '%s\t%s\t%s\t%s\n' "$st" "$(cat "$GH_STATE/pr-$n.head")" "$(cat "$GH_STATE/pr-$n.base")" "${GH_CROSS_REPO:-false}"
+    exit 0 ;;
+  "pr comment")
+    printf '%s\n' "$(arg_after --body "$@")" >>"$GH_STATE/pr-$3.comments"
+    exit 0 ;;
   "pr merge")
     n="$3"
     if [[ -n "${GH_MERGE_FAIL_TIMES:-}" ]]; then
@@ -335,6 +344,16 @@ assert_contains "unknown/names-path" "$OUT" "wiki/area/note.md"
 assert_eq "unknown/main-untouched" "$main_before" "$(origin_main)"
 assert_eq "unknown/branch-pushed-as-is" "$(git -C "$VAULT" rev-parse HEAD)" "$(remote_branch brain/save-2026-10-06)"
 assert_eq "unknown/no-merge-attempt" "0" "$(gh_called 'pr merge')"
+# INNOV-503: whoever finds the PR can read why it was left open.
+assert_contains "unknown/reason-commented" "$(cat "$GH_STATE/pr-1.comments" 2>/dev/null)" "LAND: LEFT OPEN #1 - conflicts outside the known paths"
+assert_contains "unknown/reason-names-path" "$(cat "$GH_STATE/pr-1.comments" 2>/dev/null)" "wiki/area/note.md"
+# Re-landing it by number from a clean clone changes nothing: same refusal, main untouched.
+RL="$BOX/relander"
+git clone -q "$ORIGIN" "$RL"; cfg "$RL"
+LAND_IN="$RL" run_land --pr 1
+assert_contains "unknown/reland-left-open" "$(first)" "LAND: LEFT OPEN #1 - conflicts outside the known paths"
+assert_eq "unknown/reland-main-untouched" "$main_before" "$(origin_main)"
+assert_eq "unknown/reland-commented-again" "2" "$(grep -c '^LAND: LEFT OPEN' "$GH_STATE/pr-1.comments")"
 
 echo "--- 4. graphify-out/ conflict: origin's whole tree wins, origin-only files stay ---"
 new_sandbox
@@ -601,6 +620,72 @@ LAND_IN="$WT" run_land
 assert_contains "wt-dirty/skipped" "$(first)" "LAND: SKIPPED"
 assert_contains "wt-dirty/says-uncommitted" "$(first)" "uncommitted work"
 assert_eq "wt-dirty/main-unmoved" "$main_before" "$(git -C "$VAULT" rev-parse main)"
+
+for CRLF in 0 1; do
+echo "--- 15. [crlf$CRLF] --pr: a save PR left open, then another save lands; re-landed from another checkout (INNOV-503) ---"
+new_sandbox
+save_in "$VAULT" first
+GH_MERGE_ERR="GraphQL: At least 1 approving review is required" run_land
+assert_contains "reland/left-open-first" "$(first)" "LAND: LEFT OPEN #1 - merge blocked"
+assert_contains "reland/left-open-reason-commented" "$(cat "$GH_STATE/pr-1.comments" 2>/dev/null)" "LAND: LEFT OPEN #1 - merge blocked"
+other_lands second
+open_tip="$(remote_branch brain/save-2026-10-06)"
+# Negative control: GitHub does not run the union driver, so the PR as pushed cannot merge.
+(PATH="$STUB:$PATH" GH_LOG="$GH_LOG" GH_STATE="$GH_STATE" GH_ORIGIN="$ORIGIN" gh pr merge 1 --merge >/dev/null 2>&1)
+assert_eq "reland/negative-control-conflicting" "open" "$(cat "$GH_STATE/pr-1.state")"
+# keep hot.md out of this case: the open branch already carries origin's version
+fold_hot() { wr "$1/wiki/hot.md" '# Hot cache' '' 'focus second'; git -C "$1" commit -qam "fold hot"; git -C "$1" push -q origin HEAD; }
+fold_hot "$VAULT"
+open_tip="$(remote_branch brain/save-2026-10-06)"
+# Another machine: on its own branch, with staged and unstaged work.
+RL="$BOX/relander"
+git clone -q -c core.autocrlf="$(ac)" "$ORIGIN" "$RL"; cfg "$RL"
+git -C "$RL" checkout -q -b scratch
+ap "$RL/wiki/area/note.md" "unstaged edit"
+wr "$RL/staged.md" "staged"; git -C "$RL" add staged.md
+rl_head="$(git -C "$RL" rev-parse HEAD)"
+rl_status="$(git -C "$RL" status --porcelain)"
+rl_index="$(git -C "$RL" ls-files -s | git hash-object --stdin)"
+LAND_IN="$RL" run_land --pr 1
+assert_eq "reland/exit-0" "0" "$ST" "$OUT"
+assert_eq "reland/verdict" "LAND: MERGED #1" "$(first)" "$OUT"
+assert_contains "reland/resolved-union" "$OUT" "resolved: wiki/log.md (union)"
+assert_contains "reland/log-first" "$(origin_show wiki/log.md)" "first."
+assert_contains "reland/log-second" "$(origin_show wiki/log.md)" "second."
+assert_eq "reland/pr-merged" "merged" "$(cat "$GH_STATE/pr-1.state")"
+assert_eq "reland/no-force-push" "0" "$(git -C "$ORIGIN" merge-base --is-ancestor "$open_tip" main; echo $?)"
+assert_eq "reland/one-pr-only" "1" "$(cat "$GH_STATE/counter")"
+assert_eq "reland/caller-head-unmoved" "$rl_head" "$(git -C "$RL" rev-parse HEAD)"
+assert_eq "reland/caller-branch-unmoved" "scratch" "$(git -C "$RL" rev-parse --abbrev-ref HEAD)"
+assert_eq "reland/caller-tree-untouched" "$rl_status" "$(git -C "$RL" status --porcelain)"
+assert_eq "reland/caller-index-untouched" "$rl_index" "$(git -C "$RL" ls-files -s | git hash-object --stdin)"
+done
+CRLF=0
+
+echo "--- 15b. --pr refuses what it must not land ---"
+new_sandbox
+git -C "$VAULT" checkout -q -b feature/x
+wr "$VAULT/wiki/area/note.md" 'trusted edit'
+git -C "$VAULT" commit -qam "trusted"
+git -C "$VAULT" push -q origin feature/x
+echo 1 >"$GH_STATE/counter"; echo feature/x >"$GH_STATE/pr-1.head"; echo main >"$GH_STATE/pr-1.base"; echo open >"$GH_STATE/pr-1.state"
+git -C "$VAULT" checkout -q main
+main_before="$(origin_main)"
+run_land --pr 1
+assert_contains "reland-guard/non-save-branch" "$(first)" "LAND: SKIPPED - PR #1's branch 'feature/x' is not a /brain:save branch"
+echo brain/save-2026-10-06 >"$GH_STATE/pr-1.head"; echo merged >"$GH_STATE/pr-1.state"
+run_land --pr 1
+assert_contains "reland-guard/not-open" "$(first)" "LAND: SKIPPED - PR #1 is not open"
+echo open >"$GH_STATE/pr-1.state"
+GH_CROSS_REPO=true run_land --pr 1
+assert_contains "reland-guard/fork" "$(first)" "LAND: SKIPPED - PR #1 comes from a fork"
+run_land --pr 9
+assert_contains "reland-guard/unknown-pr" "$(first)" "LAND: SKIPPED - could not read PR #9"
+LAND_HOSTS=github.com run_land --pr 1
+assert_contains "reland-guard/needs-github" "$(first)" "LAND: SKIPPED - --pr re-lands a GitHub PR"
+run_land --pr abc
+assert_eq "reland-guard/bad-number-usage-error" "1" "$ST"
+assert_eq "reland-guard/main-untouched" "$main_before" "$(origin_main)"
 
 echo
 echo "passed: $PASSED  failed: $FAILED"

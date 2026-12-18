@@ -358,14 +358,17 @@ assert_eq "backlog/noremote-exit-0" "0" "$status"
 assert_eq "backlog/noremote-drafts-from-tree" "Drafts: 1 (1 past $TTL-day TTL)" "$(cat "$BOX/out.txt")"
 
 # ==================================================== --prs (INNOV-389) ====
-# A stub gh answers `pr list` with $GH_PRS (the TSV the real --jq produces) and
-# logs its arguments; the age/conflict filter under test is resume-brief's own.
+# A stub gh answers `pr list --author @me` with $GH_PRS and every other `pr list`
+# with $GH_ALL_PRS (the TSV the real --jq produces), and logs its arguments; the
+# age/conflict filter under test is resume-brief's own.
 PR_STUB="$TMPROOT/prbin"
 mkdir -p "$PR_STUB"
 cat >"$PR_STUB/gh" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$GH_LOG"
-[[ "$1 $2" == "pr list" ]] && printf '%b' "${GH_PRS:-}"
+if [[ "$1 $2" == "pr list" ]]; then
+  case "$*" in *--author*) printf '%b' "${GH_PRS:-}" ;; *) printf '%b' "${GH_ALL_PRS:-}" ;; esac
+fi
 exit "${GH_RC:-0}"
 EOF
 chmod +x "$PR_STUB/gh"
@@ -407,6 +410,26 @@ status="$(GH_RC=1 run_prs)"
 assert_eq "prs/gh-error-exit-0" "0" "$status"
 assert_eq "prs/gh-error-silent" "" "$(cat "$BOX/out.txt")"
 unset GH_PRS
+
+# INNOV-503: a CONFLICTING save PR is listed whoever opened it, with the command
+# that re-lands it; somebody else's PR that only needs review is not.
+GH_PRS="8\t$NOW_ISO\tCONFLICTING\thttps://g/pull/8\tsave: mine\tbrain/save-2026-10-06\n"
+GH_ALL_PRS="8\t$NOW_ISO\tCONFLICTING\thttps://g/pull/8\tsave: mine\tbrain/save-2026-10-06\n"
+GH_ALL_PRS="$GH_ALL_PRS""12\t$NOW_ISO\tCONFLICTING\thttps://g/pull/12\tsave: theirs\tbrain/session-0123abcd\n"
+GH_ALL_PRS="$GH_ALL_PRS""13\t2020-01-01T00:00:00Z\tMERGEABLE\thttps://g/pull/13\tsave: theirs, stale\tbrain/save-2026-10-01\n"
+GH_ALL_PRS="$GH_ALL_PRS""14\t$NOW_ISO\tCONFLICTING\thttps://g/pull/14\tpromote: theirs\tbrain/promote-x\n"
+export GH_PRS GH_ALL_PRS
+status="$(run_prs)"
+out="$(cat "$BOX/out.txt")"
+assert_eq "prs-all/exit-0" "0" "$status"
+assert_contains "prs-all/others-conflicting-save-listed" "$out" "Open PR #12 (0h, CONFLICTING): save: theirs - https://g/pull/12"
+assert_contains "prs-all/reland-offered" "$out" "land-save.sh\" --pr 12"
+assert_contains "prs-all/own-reland-offered" "$out" "land-save.sh\" --pr 8"
+assert_not_contains "prs-all/others-mergeable-silent" "$out" "#13"
+assert_not_contains "prs-all/others-non-save-silent" "$out" "#14"
+assert_eq "prs-all/own-not-duplicated" "1" "$(grep -c '#8 ' "$BOX/out.txt")"
+assert_eq "prs-all/two-lines" "2" "$(grep -c . "$BOX/out.txt")"
+unset GH_PRS GH_ALL_PRS
 
 # ========= --mirrors: one line per BEHIND mirror, nothing else (INNOV-428) =====
 # The verdict is check-mirror-source.sh --behind's, relayed verbatim; resume

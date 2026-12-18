@@ -29,7 +29,9 @@
 #                                oldest first; saver is "you" when it matches git user.name
 #   resume-brief.sh --backlog    one "Harvest: ... · Drafts: ..." line, or nothing (INNOV-295)
 #   resume-brief.sh --prs        "Open PR #N (<age>h[, CONFLICTING]): <title> - <url>" per own
-#                                PR older than 12h or conflicting, or nothing (INNOV-389)
+#                                PR older than 12h or conflicting, and per anyone's
+#                                conflicting save PR, which adds " - re-land: bash
+#                                \"<land-save.sh>\" --pr N"; or nothing (INNOV-389, INNOV-503)
 #   resume-brief.sh --mirrors    check-mirror-source.sh --behind's BEHIND/OFF-BRANCH/
 #                                STALE-FETCH lines, verbatim, one per stale mirror, or
 #                                nothing (INNOV-428); mirrors read from the briefing
@@ -197,21 +199,36 @@ case "${1:-}" in
     # are none, and when gh is missing, unauthenticated or offline: context, never
     # a gate. The age filter runs here, not in --jq, and in awk epoch arithmetic
     # (days-from-civil), because macOS has no `date -d`.
+    # INNOV-503: plus every open save PR GitHub reports CONFLICTING, whoever opened
+    # it (GitHub ignores log.md's merge=union, so a save left open goes DIRTY when
+    # the next one lands), with the land-save.sh --pr command that re-lands it.
     command -v gh >/dev/null 2>&1 || exit 0
-    (cd "$VAULT" 2>/dev/null && gh pr list --author @me --state open \
-        --json number,title,createdAt,mergeable,url \
-        --jq '.[] | [.number, .createdAt, .mergeable, .url, .title] | @tsv' 2>/dev/null) |
-      awk -F '\t' -v now="$(date -u +%s)" '
+    jq_tsv='.[] | [.number, .createdAt, .mergeable, .url, .title, .headRefName] | @tsv'
+    {
+      (cd "$VAULT" 2>/dev/null && gh pr list --author @me --state open \
+          --json number,title,createdAt,mergeable,url,headRefName --jq "$jq_tsv" 2>/dev/null) |
+        awk '{ print "own\t" $0 }'
+      (cd "$VAULT" 2>/dev/null && gh pr list --state open \
+          --json number,title,createdAt,mergeable,url,headRefName --jq "$jq_tsv" 2>/dev/null) |
+        awk '{ print "all\t" $0 }'
+    } |
+      awk -F '\t' -v now="$(date -u +%s)" -v land="$BIN_DIR/land-save.sh" '
         function epoch(s,  y, m, d) {
           y = substr(s, 1, 4) + 0; m = substr(s, 6, 2) + 0; d = substr(s, 9, 2) + 0
           if (m <= 2) { y--; m += 12 }
           d = 365 * y + int(y / 4) - int(y / 100) + int(y / 400) + int((153 * (m - 3) + 2) / 5) + d - 719469
           return d * 86400 + substr(s, 12, 2) * 3600 + substr(s, 15, 2) * 60 + substr(s, 18, 2)
         }
-        $1 ~ /^[0-9]+$/ {
-          h = int((now - epoch($2)) / 3600)
-          if (h < 12 && $3 != "CONFLICTING") next
-          printf "Open PR #%s (%dh%s): %s - %s\n", $1, h, ($3 == "CONFLICTING" ? ", CONFLICTING" : ""), $5, $4
+        $2 ~ /^[0-9]+$/ && !seen[$2] {
+          h = int((now - epoch($3)) / 3600)
+          conflicting = ($4 == "CONFLICTING")
+          save = ($7 ~ /^brain\/(save|session)-/)
+          if ($1 == "own" && h < 12 && !conflicting) next
+          if ($1 == "all" && !(conflicting && save)) next
+          seen[$2] = 1
+          printf "Open PR #%s (%dh%s): %s - %s", $2, h, (conflicting ? ", CONFLICTING" : ""), $6, $5
+          if (conflicting && save) printf " - re-land: bash \"%s\" --pr %s", land, $2
+          printf "\n"
         }'
     exit 0
     ;;

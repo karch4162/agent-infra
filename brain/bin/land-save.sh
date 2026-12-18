@@ -44,8 +44,21 @@
 # lands on the default branch, which is never the checked-out branch here. A
 # default branch this save does not contain is SKIPPED, never merged.
 #
+# RE-LAND (INNOV-503). A save PR left open goes CONFLICTING on GitHub as soon as
+# a later save lands, because GitHub ignores .gitattributes' merge=union on
+# wiki/log.md. `--pr <n>` re-lands it from ANY checkout of the vault: it takes
+# origin's tip of the PR's branch in place of HEAD and runs the same gates and
+# conflict rules, pushing the merge commit on top of that tip (never forced).
+# The caller's branch, index and tree play no part, and its brain-land-hot
+# record is never touched: a hot.md conflict says HOT and names the branch to
+# check out, where the normal hand-over runs.
+#
+# LEFT OPEN #<n> verdicts are also posted to the PR as a comment (INNOV-503),
+# so whoever finds the PR knows why it is still open.
+#
 # Usage:
 #   BRAIN_ROOT=<vault> bash land-save.sh [--title "save: <date> — <slug>"]
+#   BRAIN_ROOT=<vault> bash land-save.sh --pr <n>
 #
 # Contract (the /brain:save skill and tests depend on exactly this). Always exit
 # 0 — landing is never allowed to fail a save; exit 1 is a usage error only.
@@ -70,11 +83,14 @@ BIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$BIN_DIR/lib/index-sync.sh"
 
 TITLE=""
+PR_ARG=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --title) TITLE="${2:-}"; shift 2 || shift ;;
+    --pr) PR_ARG="${2:-}"; shift 2 || shift
+          [[ "$PR_ARG" =~ ^[0-9]+$ ]] || { echo "land-save: --pr needs a PR number" >&2; exit 1; } ;;
     *) echo "land-save: unknown argument '$1'" >&2
-       echo "  Usage: BRAIN_ROOT=<vault> bash land-save.sh [--title TITLE]" >&2
+       echo "  Usage: BRAIN_ROOT=<vault> bash land-save.sh [--title TITLE] | --pr <n>" >&2
        exit 1 ;;
   esac
 done
@@ -84,9 +100,15 @@ trap 'rm -rf "$TMP"' EXIT
 
 say() { # verdict, then extra lines; ends the run with exit 0
   echo "LAND: $1"
+  local verdict="$1" line n
   shift
-  local line
   for line in "$@"; do echo "$line"; done
+  # INNOV-503: a PR left open carries its reason. Best-effort; never fails a save.
+  if [[ "$verdict" =~ ^LEFT\ OPEN\ \#([0-9]+) ]]; then
+    n="${BASH_REMATCH[1]}"
+    (cd "$VAULT" && gh pr comment "$n" --body "$(printf '%s\n' "LAND: $verdict" "$@")" >/dev/null 2>&1) ||
+      echo "  NOTE: could not post this reason as a comment on PR #$n."
+  fi
   exit 0
 }
 skip() { local why="$1"; shift; say "SKIPPED - $why" "$@"; }
@@ -95,10 +117,14 @@ g() { git -C "$VAULT" "$@"; }
 
 # --- 1. guards: each one skips before any network write -----------------------
 g rev-parse --git-dir >/dev/null 2>&1 || skip "'$VAULT' is not a git repo"
-BRANCH="$(g symbolic-ref -q --short HEAD 2>/dev/null)" ||
-  skip "the vault is on a detached HEAD; there is no save branch to land"
+if [[ -n "$PR_ARG" ]]; then
+  BRANCH=""  # read from the PR in step 2, once origin and gh are known to be usable
+else
+  BRANCH="$(g symbolic-ref -q --short HEAD 2>/dev/null)" ||
+    skip "the vault is on a detached HEAD; there is no save branch to land"
+fi
 case "$BRANCH" in
-  brain/save-*|brain/session-*) ;;
+  brain/save-*|brain/session-*|"") ;;
   *) skip "'$BRANCH' is not a /brain:save branch (brain/save-*)" \
        "  Only save PRs land automatically. Promote, ingest, verify, tidy and revise" \
        "  PRs carry trusted knowledge, and their review is the governance gate." ;;
@@ -121,10 +147,16 @@ else
   fi
 fi
 
+# INNOV-503: --pr lands origin's branch through a PR, from any checkout.
+if [[ -n "$PR_ARG" && ( -n "$LOCAL" || -n "$FF" ) ]]; then
+  skip "--pr re-lands a GitHub PR: it needs a GitHub origin and an authenticated gh (${FF:-no 'origin' remote})"
+fi
+
 # The ticket's own incident: a post-commit index sync that did not land. Never
 # publish on top of it, and never run the reset here — it is safe only for the
 # paths the commit wrote, and only a human can tell those from staged work.
-if ! g diff --cached --quiet HEAD 2>/dev/null; then
+# --pr never publishes HEAD, so the caller's index is none of its business.
+if [[ -z "$PR_ARG" ]] && ! g diff --cached --quiet HEAD 2>/dev/null; then
   stale_index_paths
   if [[ ${#STALE[@]} -gt 0 ]]; then
     skip "shared index out of sync (${#STALE[@]} stale path(s))" \
@@ -167,9 +199,28 @@ else
   BASE="refs/remotes/origin/$DEFAULT"
   ON="origin/$DEFAULT"
 fi
-HEAD_SHA="$(g rev-parse HEAD)"
+if [[ -n "$PR_ARG" ]]; then
+  pr_info="$(cd "$VAULT" && gh pr view "$PR_ARG" --json state,headRefName,baseRefName,isCrossRepository \
+    --jq '[.state, .headRefName, .baseRefName, (.isCrossRepository | tostring)] | @tsv' 2>/dev/null | tr -d '\r')"
+  IFS=$'\t' read -r pr_state BRANCH pr_base pr_fork <<<"$pr_info"
+  [[ -n "$BRANCH" ]] || skip "could not read PR #$PR_ARG with gh"
+  [[ "$pr_state" == OPEN ]] || skip "PR #$PR_ARG is not open ($pr_state)"
+  [[ "$pr_fork" != true ]] || skip "PR #$PR_ARG comes from a fork; only the vault's own save branches land"
+  case "$BRANCH" in
+    brain/save-*|brain/session-*) ;;
+    *) skip "PR #$PR_ARG's branch '$BRANCH' is not a /brain:save branch (brain/save-*)" \
+         "  Only save PRs land automatically; anything else keeps its review." ;;
+  esac
+  [[ "$pr_base" == "$DEFAULT" ]] || skip "PR #$PR_ARG targets '$pr_base', not $ON"
+  g fetch -q origin "refs/heads/$BRANCH" 2>/dev/null ||
+    skip "could not fetch '$BRANCH' from origin for PR #$PR_ARG"
+  HEAD_SHA="$(g rev-parse FETCH_HEAD)"
+  PR="$PR_ARG"
+else
+  HEAD_SHA="$(g rev-parse HEAD)"
+fi
 ACK="$(g rev-parse --path-format=absolute --git-path brain-land-hot)"
-[[ "$(g rev-list --count "$BASE..HEAD" 2>/dev/null)" -gt 0 ]] ||
+[[ "$(g rev-list --count "$BASE..$HEAD_SHA" 2>/dev/null)" -gt 0 ]] ||
   skip "nothing to land: '$BRANCH' has no commit that $ON lacks"
 
 # --- 3. scope: origin's committed .saveinclude is the publish policy ----------
@@ -191,7 +242,7 @@ outside_scope() { # tip — prints each changed path the policy does not allow
     path_is_allowed "$p" || printf '%s\n' "$p"
   done < <(g diff -z --name-only --no-renames "$BASE...$1" 2>/dev/null)
 }
-bad="$(outside_scope HEAD)"
+bad="$(outside_scope "$HEAD_SHA")"
 [[ -z "$bad" ]] ||
   skip "'$BRANCH' carries path(s) outside $ON's .saveinclude: $(printf '%s' "$bad" | tr '\n' ' ')" \
     "  Nothing was pushed. Session output lands automatically; anything else goes" \
@@ -212,7 +263,7 @@ governance() { # tip — check-governance.mjs's output; non-zero when it refuses
   g diff -z --name-only --no-renames "$BASE...$1" 2>/dev/null |
     BRAIN_ROOT="$VAULT" node "$BIN_DIR/check-governance.mjs" --policy "$BASE" --tree "$1" 2>&1
 }
-gov="$(governance HEAD)" ||
+gov="$(governance "$HEAD_SHA")" ||
   skip "'$BRANCH' breaks $ON's brain.json policy" \
     "$(printf '%s\n' "$gov" | sed 's/^/    /')" \
     "  Nothing was pushed."
@@ -220,7 +271,7 @@ gov="$(governance HEAD)" ||
 # --- 4. no origin: fast-forward the local default branch, and stop -----------
 if [[ -n "$LOCAL" ]]; then
   OLD="$(g rev-parse "$BASE")"
-  g merge-base --is-ancestor "$OLD" HEAD ||
+  g merge-base --is-ancestor "$OLD" "$HEAD_SHA" ||
     skip "no 'origin' remote, and '$DEFAULT' has commit(s) '$BRANCH' lacks; nothing was moved"       "  Something landed on '$DEFAULT' since this save branched. Reconcile by hand"       "  (merge '$DEFAULT' into '$BRANCH'), then re-run land-save."
   # A branch checked out in another worktree must not move under that worktree. The
   # base checkout of a portable session always holds it (INNOV-416): fast-forward it
@@ -242,6 +293,7 @@ fi
 # --- 4b. merge, if origin moved -----------------------------------------------
 open_pr() {
   [[ -z "$FF" ]] || return 0
+  [[ -z "$PR_ARG" ]] || { echo "$PR_ARG"; return 0; }
   (cd "$VAULT" && gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number' 2>/dev/null) |
     tr -dc '0-9'
 }
@@ -269,8 +321,8 @@ ensure_pr() {
 
 TIP="$HEAD_SHA"
 RESOLVED=""
-if ! g merge-base --is-ancestor "$BASE" HEAD; then
-  g merge-tree --write-tree -z HEAD "$BASE" >"$TMP/mt" 2>"$TMP/mt.err"
+if ! g merge-base --is-ancestor "$BASE" "$HEAD_SHA"; then
+  g merge-tree --write-tree -z "$HEAD_SHA" "$BASE" >"$TMP/mt" 2>"$TMP/mt.err"
   mt_rc=$?
   if [[ $mt_rc -gt 1 ]]; then
     skip "git $(g version | awk '{print $3}') could not run merge-tree --write-tree (needs 2.38+)" \
@@ -319,9 +371,14 @@ if ! g merge-base --is-ancestor "$BASE" HEAD; then
       read -r ack_blob ack_branch ack_tip _ 2>/dev/null <"$ACK" || ack_blob=""
       if [[ -n "$HOT2" && -n "$ack_blob" && "$ack_blob" == "$origin_hot" && "$ack_branch" == "$BRANCH" &&
             "$ack_tip" != "$HEAD_SHA" ]] &&
-         g merge-base --is-ancestor "$ack_tip" HEAD 2>/dev/null &&
-         ! g diff --quiet "$ack_tip" HEAD -- wiki/hot.md 2>/dev/null; then
+         g merge-base --is-ancestor "$ack_tip" "$HEAD_SHA" 2>/dev/null &&
+         ! g diff --quiet "$ack_tip" "$HEAD_SHA" -- wiki/hot.md 2>/dev/null; then
         RESOLVED="$RESOLVED wiki/hot.md (this save's fold of origin's version)"
+      elif [[ -n "$PR_ARG" ]]; then
+        # The hand-over record belongs to this checkout's own save; never overwrite it.
+        say "HOT - wiki/hot.md changed on origin/$DEFAULT since '$BRANCH' branched; nothing was pushed" \
+          "  hot.md is rewritten wholesale, so it needs a fold, not a side. Check out '$BRANCH'" \
+          "  in a vault checkout and run land-save.sh there: it hands origin's hot.md over."
       else
         printf '%s %s %s\n' "$origin_hot" "$BRANCH" "$HEAD_SHA" >"$ACK"
         say "HOT - wiki/hot.md changed on origin/$DEFAULT since this save branched; nothing was pushed" \
@@ -426,7 +483,7 @@ while :; do
   sleep "${LAND_MERGE_RETRY_SECS:-2}"
 done
 
-rm -f "$ACK"
+[[ -n "$PR_ARG" ]] || rm -f "$ACK"
 notes=()
 if ! g push -q origin --delete "$BRANCH" >/dev/null 2>&1; then
   notes+=("  NOTE: could not delete origin's '$BRANCH'; delete it by hand (it is merged).")
