@@ -447,6 +447,18 @@ if [[ "$TIP" != "$HEAD_SHA" ]]; then
       "$(printf '%s\n' "$gov" | sed 's/^/    /')" \
       "  Nothing was pushed."
 fi
+# --pr acts by PR number: re-read the PR right before each write (the push, then
+# the merge), so one retargeted or closed since step 2 is neither pushed to nor
+# merged into a branch nobody checked.
+recheck_pr() {
+  [[ -n "$PR_ARG" ]] || return 0
+  local now
+  now="$(cd "$VAULT" && gh pr view "$PR_ARG" --json state,baseRefName \
+    --jq '[.state, .baseRefName] | @tsv' 2>/dev/null | tr -d '\r')"
+  [[ "$now" == "OPEN"$'\t'"$DEFAULT" ]] ||
+    say "LEFT OPEN #$PR_ARG - the PR changed while landing (now: ${now:-unreadable}); nothing was merged"
+}
+recheck_pr
 push_tip "$TIP"
 ensure_pr
 g fetch -q origin "refs/heads/$BRANCH" 2>/dev/null
@@ -482,14 +494,7 @@ if [[ -n "$FF" ]]; then
   exit 0
 fi
 
-# --pr merges by number: re-read the PR now, so one retargeted (or closed) since
-# step 2 is not merged into a branch nobody checked.
-if [[ -n "$PR_ARG" ]]; then
-  pr_now="$(cd "$VAULT" && gh pr view "$PR_ARG" --json state,baseRefName \
-    --jq '[.state, .baseRefName] | @tsv' 2>/dev/null | tr -d '\r')"
-  [[ "$pr_now" == "OPEN"$'\t'"$DEFAULT" ]] ||
-    say "LEFT OPEN #$PR_ARG - the PR changed while landing (now: ${pr_now:-unreadable}); nothing was merged"
-fi
+recheck_pr
 
 tries=0
 while :; do

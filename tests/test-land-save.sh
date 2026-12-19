@@ -698,11 +698,16 @@ new_sandbox
 git -C "$SEED" fetch -q origin; git -C "$SEED" push -q origin main:refs/heads/other
 save_in "$VAULT" first
 GH_MERGE_ERR="GraphQL: At least 1 approving review is required" run_land
+other_lands second  # origin moved, so a re-land would push a merge commit
+wr "$VAULT/wiki/hot.md" '# Hot cache' '' 'focus second'  # hot.md out of it, as in case 15
+git -C "$VAULT" commit -qam "fold hot"; git -C "$VAULT" push -q origin HEAD
 main_before="$(origin_main)"
+branch_before="$(remote_branch brain/save-2026-10-06)"
 GH_RETARGET=other run_land --pr 1
 assert_contains "retarget/left-open" "$(first)" "LAND: LEFT OPEN #1 - the PR changed while landing"
 assert_eq "retarget/not-merged" "open" "$(cat "$GH_STATE/pr-1.state")"
 assert_eq "retarget/main-untouched" "$main_before" "$(origin_main)"
+assert_eq "retarget/source-branch-not-pushed" "$branch_before" "$(remote_branch brain/save-2026-10-06)"
 
 echo "--- 15b. --pr refuses what it must not land ---"
 new_sandbox
