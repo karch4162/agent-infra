@@ -56,6 +56,7 @@ import { spawnSync } from 'node:child_process';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMetaNote } from './wiki-meta.mjs';
+import { bashBin } from '../core/runtime.mjs';
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 
@@ -115,7 +116,7 @@ if (graph.nodes.some((n) => sfKey(n.source_file).startsWith(key(WIKI) + '/') && 
   out(0, `PRUNE: FULL - graph still holds meta-note nodes, INNOV-408 migration`);
 
 const cwn = resolve(SCRIPT_DIR, 'changed-wiki-notes.sh');
-const listed = spawnSync('bash', [cwn, '--deleted', '--since', last], {
+const listed = spawnSync(bashBin(), [cwn, '--deleted', '--since', last], {
   encoding: 'utf8',
   env: { ...process.env, BRAIN_ROOT: vault },
 });
@@ -159,13 +160,18 @@ const line = `PRUNE: OK - pruned ${deleted.length} deleted note(s), ${prunedIds.
 if (dryRun) out(0, `${line} (dry run, nothing written)`);
 
 // Both files are built in memory first; a write that fails midway puts the
-// original bytes of both back, so FAILED always means nothing changed.
-const writes = [[graphPath, raw, JSON.stringify(next, null, 2)]];
+// original bytes of both back, so a FAILED exit means nothing changed.
+const writes = [];
 if (manifest) {
   const kept = Object.fromEntries(Object.entries(manifest)
     .filter(([k]) => !gone.has(key(isAbsolute(k) ? resolve(k) : resolve(vault, k)))));
   writes.push([manifestPath, manifestRaw, JSON.stringify(kept, null, 2)]);
 }
+// The manifest goes first. A kill between the two renames then leaves the graph
+// unpruned and the manifest pruned, which the next run prunes as usual; the
+// other order would leave nodes gone with their manifest rows still there, which
+// reads as a path-spelling mismatch (FULL) and never converges.
+writes.push([graphPath, raw, JSON.stringify(next, null, 2)]);
 try {
   for (const [p, , body] of writes) writeFileSync(`${p}.prune-tmp`, body, 'utf8');
   for (const [p] of writes) renameSync(`${p}.prune-tmp`, p);

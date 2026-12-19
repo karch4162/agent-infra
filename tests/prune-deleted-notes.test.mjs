@@ -204,6 +204,21 @@ test('re-run after an uncommitted prune: OK, idempotent', (t) => {
   assert.deepEqual(snapshot(root), once);
 });
 
+// Grok review: a kill between the two renames. The manifest is renamed first, so
+// the split it can leave (manifest pruned, graph not) must prune as usual.
+test('killed between renames (manifest pruned, graph not): next run prunes', (t) => {
+  const root = vault(t);
+  deleteAndEdit(root);
+  const graphBefore = read(root, 'graph.json');
+  assert.match(run(root).stdout, /^PRUNE: OK - pruned 2 deleted note\(s\), 4 node\(s\)/);
+  const done = snapshot(root);
+  writeFileSync(join(root, 'graphify-out/graph.json'), graphBefore);
+  const r = run(root);
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /^PRUNE: OK - pruned 2 deleted note\(s\), 4 node\(s\)/);
+  assert.deepEqual(snapshot(root), done);
+});
+
 // Real graphify (local only: CI has no graphify, so this skips there). Proves the
 // prune lets the narrowed --update past the #479 shrink guard and equals a full
 // rebuild on node and edge source_file sets; the negative control is 0.28.2's

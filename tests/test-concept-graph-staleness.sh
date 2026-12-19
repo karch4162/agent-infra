@@ -706,6 +706,7 @@ for want in \
   'PRUNE: FAILED' \
   '5c SKIPPED (prune failed: <its line>)' \
   'Nothing to update' \
+  'never `--update` after a FULL' \
   'every `5c SKIPPED` exit of this step (shrink guard included) runs that restore block first' \
   '5c: removed $removed stale graphify chunk file(s)' \
   '5c: REMOVE FAILED $chunk' \
