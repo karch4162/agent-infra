@@ -165,16 +165,43 @@ test('a write that fails midway puts graph.json and manifest.json back', (t) => 
   assert.ok(!existsSync(join(root, 'graphify-out/graph.json.prune-tmp')));
 });
 
-test('deleted notes matching no node (spellings disagree): FAILED, not OK - 0', (t) => {
+test('deleted notes matching no node (spellings disagree): FULL, nothing written', (t) => {
   const graph = graphOf(NOTES);
   for (const n of graph.nodes) n.source_file = `elsewhere/${n.source_file}`;
   const root = vault(t, { graph });
   deleteAndEdit(root);
   const before = snapshot(root);
   const r = run(root);
-  assert.equal(r.status, 1);
-  assert.match(r.stdout, /^PRUNE: FAILED - 2 deleted note\(s\) matched no node's source_file/);
+  assert.equal(r.status, 0);
+  assert.match(r.stdout, /^PRUNE: FULL - 2 deleted note\(s\) match no node's source_file/);
   assert.deepEqual(snapshot(root), before);
+});
+
+// Codex review: one mismatched note among matching ones must not read OK, or its
+// manifest row goes and its nodes stay for good.
+test('one of two deleted notes matching no node: FULL, nothing pruned', (t) => {
+  const graph = graphOf(NOTES);
+  for (const n of graph.nodes) if (n.source_file === '_drafts/f.md') n.source_file = 'elsewhere/f.md';
+  const root = vault(t, { graph });
+  deleteAndEdit(root);
+  const before = snapshot(root);
+  const r = run(root);
+  assert.equal(r.status, 0);
+  assert.match(r.stdout, /^PRUNE: FULL - 1 deleted note\(s\) match no node's source_file .*_drafts\/f\.md/);
+  assert.deepEqual(snapshot(root), before);
+});
+
+// Grok review: a save that dies after PRUNE: OK leaves the graph pruned and the
+// baseline unmoved. The next save's prune must be a no-op, not a FAILED/FULL.
+test('re-run after an uncommitted prune: OK, idempotent', (t) => {
+  const root = vault(t);
+  deleteAndEdit(root);
+  assert.match(run(root).stdout, /^PRUNE: OK - pruned 2 deleted note\(s\), 4 node\(s\)/);
+  const once = snapshot(root);
+  const r = run(root);
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /^PRUNE: OK - pruned 2 deleted note\(s\), 0 node\(s\); 0 edge\(s\), 0 hyperedge\(s\) dropped/);
+  assert.deepEqual(snapshot(root), once);
 });
 
 // Real graphify (local only: CI has no graphify, so this skips there). Proves the

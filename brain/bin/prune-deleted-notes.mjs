@@ -40,10 +40,12 @@
 // Contract (save/SKILL.md step 5c and tests/prune-deleted-notes.test.mjs):
 //   exit 0 "PRUNE: OK - pruned N deleted note(s), M node(s); E edge(s), H hyperedge(s) dropped"
 //          graph.json holds no node of a deleted note and manifest.json no entry
-//          for one. Run the --update.
+//          for one. Run the --update. Idempotent: a re-run after a save that
+//          never committed reports 0 node(s) and writes the same files.
 //   exit 0 "PRUNE: NONE - no wiki note deleted since <sha>"   nothing written; run the --update.
 //   exit 0 "PRUNE: FULL - <reason>"   pruning does not apply (no committed baseline,
-//          or meta-note nodes still in the graph, INNOV-408); take the full build.
+//          meta-note nodes still in the graph, INNOV-408, or a deleted note whose
+//          path matches no node); take the full build. Nothing written.
 //   exit 1 "PRUNE: FAILED - <reason>" nothing written (a write that fails midway
 //          puts the original bytes back). 5c restores its pre-build copy and SKIPs.
 //   exit 2 usage error.
@@ -124,11 +126,20 @@ if (!deleted.length) out(0, `PRUNE: NONE - no wiki note deleted since ${last.sli
 const gone = new Set(deleted.map((p) => key(resolve(vault, p))));
 const hit = (item) => gone.has(sfKey(item?.source_file));
 
-const prunedIds = new Set(graph.nodes.filter(hit).map((n) => n.id));
-// A deleted note that was in the graph must match nodes; if none of them does,
-// the path spellings disagree and an "OK - 0" would hide phantoms for good.
-if (prunedIds.size === 0)
-  failed(`${deleted.length} deleted note(s) matched no node's source_file (path spellings disagree)`);
+const hits = graph.nodes.filter(hit);
+const prunedIds = new Set(hits.map((n) => n.id));
+// Every deleted note must match a node, or be out of the manifest already: that
+// is an earlier prune whose save never committed (the git baseline has not
+// moved), so re-running is a no-op, not an error. A note still in the manifest
+// that matches nothing means the path spellings disagree, and pruning the rest
+// would drop its manifest row and keep its nodes for good, so fall back to the
+// full build, which is right whatever the spelling. No manifest: no way to tell.
+const inManifest = new Set(Object.keys(manifest || {}).map((k) => key(isAbsolute(k) ? resolve(k) : resolve(vault, k))));
+const matched = new Set(hits.map((n) => sfKey(n.source_file)));
+const unmatched = [...gone].filter((p) => !matched.has(p) && (!manifest || inManifest.has(p)));
+if (unmatched.length)
+  out(0, `PRUNE: FULL - ${unmatched.length} deleted note(s) match no node's source_file ` +
+    `(path spellings disagree), e.g. ${unmatched[0].slice(key(vault).length + 1)}`);
 
 const nodes = graph.nodes.filter((n) => !prunedIds.has(n.id));
 const links = (graph.links || []).filter((l) => !hit(l) && !prunedIds.has(l.source) && !prunedIds.has(l.target));
