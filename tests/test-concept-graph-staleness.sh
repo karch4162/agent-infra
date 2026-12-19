@@ -382,19 +382,21 @@ assert_eq "deletion-only/exit-1" "1" "$STATUS" \
 assert_contains "deletion-only/names-26" "26 document(s) behind" \
   "$(first_line "$BOX/err.txt")" "$(evidence "$BOX")"
 # INNOV-351: an incremental --update cannot drop deleted notes' nodes (graphify's
-# shrink guard refuses the smaller graph after the update has already forgotten
-# the deletions), so the remedy for a deletion must be the full rebuild.
-assert_full_rebuild_remedy() { # name — reads $BOX/err.txt
+# shrink guard refuses the smaller graph). INNOV-504: 5c prunes them from the
+# committed graph first, so the remedy is the pruned, narrowed --update, and the
+# cost is the changed notes only, not a full build.
+assert_prune_remedy() { # name changed-count — reads $BOX/err.txt
   local err
   err="$(tr -d '\r' <"$BOX/err.txt")"
-  assert_contains "$1/remedy-full-rebuild" "rm graphify-out/graph.json" "$err" "$(evidence "$BOX")"
-  if [[ "$err" == *"(skill, wiki --update)"* ]]; then
-    fail "$1/remedy-not-update" "a deletion must not be sent to wiki --update" "$(evidence "$BOX")"
+  assert_contains "$1/remedy-prune" "prune-deleted-notes.mjs" "$err" "$(evidence "$BOX")"
+  assert_contains "$1/cost-changed-only" "Cost: $2 changed note(s) to extract" "$err" "$(evidence "$BOX")"
+  if [[ "$err" == *"rm graphify-out/graph.json"* ]]; then
+    fail "$1/remedy-no-full-build" "a prunable deletion must not be sent to a full build" "$(evidence "$BOX")"
   else
-    pass "$1/remedy-not-update"
+    pass "$1/remedy-no-full-build"
   fi
 }
-assert_full_rebuild_remedy deletion-only
+assert_prune_remedy deletion-only 0
 assert_contains "deletion-only/remedy-names-26-deleted" "26 of them are deleted notes" \
   "$(tr -d '\r' <"$BOX/err.txt")" "$(evidence "$BOX")"
 
@@ -417,7 +419,7 @@ run_guard "$GUARD" CONCEPT_GRAPH_THRESHOLD=5
 assert_eq "mixed/exit-1" "1" "$STATUS" "$(evidence "$BOX")"
 assert_contains "mixed/names-6" "6 document(s) behind" "$(first_line "$BOX/err.txt")" \
   "$(evidence "$BOX")"
-assert_full_rebuild_remedy mixed
+assert_prune_remedy mixed 3
 
 # CRLF variant (SPO-346): an autocrlf vault with CRLF notes counts the same.
 BOX="$(mktemp -d "$TMPROOT/boxXXXXXX")"
@@ -436,7 +438,22 @@ run_guard "$GUARD" CONCEPT_GRAPH_THRESHOLD=5
 assert_eq "crlf-deletions/exit-1" "1" "$STATUS" "$(evidence "$BOX")"
 assert_contains "crlf-deletions/names-6" "6 document(s) behind" \
   "$(first_line "$BOX/err.txt")" "$(evidence "$BOX")"
-assert_full_rebuild_remedy crlf-deletions
+assert_prune_remedy crlf-deletions 0
+
+# A graph that still holds meta-note nodes needs the INNOV-408 full build, so
+# pruning does not apply and the remedy stays rm + full build.
+graphed_vault 30
+printf '{"nodes":[{"id":"l","source_file":"log.md"}]}\r\n' >"$VAULT/graphify-out/graph.json"
+git_commit_all "$VAULT" "graph with meta nodes"
+delete_notes "$VAULT" old 1 26
+run_guard "$GUARD"
+assert_contains "meta-migration/remedy-full-rebuild" "rm graphify-out/graph.json" \
+  "$(tr -d '\r' <"$BOX/err.txt")" "$(evidence "$BOX")"
+if grep -q 'prune-deleted-notes.mjs' "$BOX/err.txt"; then
+  fail "meta-migration/no-prune" "meta-note nodes need the full build, not a prune" "$(evidence "$BOX")"
+else
+  pass "meta-migration/no-prune"
+fi
 
 # NEGATIVE CONTROL: a guard that drops the --deleted stream is the INNOV-292 bug;
 # on the deletion-only fixture it must go green, proving the case above can fail.
@@ -684,7 +701,11 @@ for want in \
   'the only other case where `--force` is right' \
   'build_merge' \
   'DETECT-NARROW:' \
-  'never `--update` when a note was deleted' \
+  'never `--update` an unpruned graph when a note was deleted' \
+  'prune-deleted-notes.mjs' \
+  'PRUNE: FAILED' \
+  '5c SKIPPED (prune failed: <its line>)' \
+  'Nothing to update' \
   '5c: removed $removed stale graphify chunk file(s)' \
   '5c: REMOVE FAILED $chunk' \
   'could not remove stale graphify chunk files' \
