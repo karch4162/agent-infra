@@ -482,6 +482,15 @@ if [[ -n "$FF" ]]; then
   exit 0
 fi
 
+# --pr merges by number: re-read the PR now, so one retargeted (or closed) since
+# step 2 is not merged into a branch nobody checked.
+if [[ -n "$PR_ARG" ]]; then
+  pr_now="$(cd "$VAULT" && gh pr view "$PR_ARG" --json state,baseRefName \
+    --jq '[.state, .baseRefName] | @tsv' 2>/dev/null | tr -d '\r')"
+  [[ "$pr_now" == "OPEN"$'\t'"$DEFAULT" ]] ||
+    say "LEFT OPEN #$PR_ARG - the PR changed while landing (now: ${pr_now:-unreadable}); nothing was merged"
+fi
+
 tries=0
 while :; do
   merge_err="$(cd "$VAULT" && gh pr merge "$PR" --merge --match-head-commit "${pushed:-$TIP}" 2>&1 >/dev/null)" && break

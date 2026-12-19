@@ -101,6 +101,10 @@ case "$1 $2" in
     n="$3"
     [[ -f "$GH_STATE/pr-$n.head" ]] || { echo "no pull requests found" >&2; exit 1; }
     st="$(cat "$GH_STATE/pr-$n.state" | tr a-z A-Z)"
+    views=$(( $(cat "$GH_STATE/views" 2>/dev/null || echo 0) + 1 )); echo "$views" >"$GH_STATE/views"
+    # GH_RETARGET: from the second view on, the PR targets this branch instead.
+    [[ -z "${GH_RETARGET:-}" || $views -lt 2 ]] || echo "$GH_RETARGET" >"$GH_STATE/pr-$n.base"
+    case "$*" in *headRefName*) ;; *) printf '%s\t%s\n' "$st" "$(cat "$GH_STATE/pr-$n.base")"; exit 0 ;; esac
     printf '%s\t%s\t%s\t%s\n' "$st" "$(cat "$GH_STATE/pr-$n.head")" "$(cat "$GH_STATE/pr-$n.base")" "${GH_CROSS_REPO:-false}"
     exit 0 ;;
   "pr comment")
@@ -688,6 +692,17 @@ run_land
 assert_eq "union-clean/verdict" "LAND: MERGED #1" "$(first)" "$OUT"
 assert_contains "union-clean/log-mine" "$(origin_show wiki/log.md)" "mine."
 assert_contains "union-clean/log-other" "$(origin_show wiki/log.md)" "other."
+
+echo "--- 15c. --pr: a PR retargeted while landing is not merged (INNOV-503) ---"
+new_sandbox
+git -C "$SEED" fetch -q origin; git -C "$SEED" push -q origin main:refs/heads/other
+save_in "$VAULT" first
+GH_MERGE_ERR="GraphQL: At least 1 approving review is required" run_land
+main_before="$(origin_main)"
+GH_RETARGET=other run_land --pr 1
+assert_contains "retarget/left-open" "$(first)" "LAND: LEFT OPEN #1 - the PR changed while landing"
+assert_eq "retarget/not-merged" "open" "$(cat "$GH_STATE/pr-1.state")"
+assert_eq "retarget/main-untouched" "$main_before" "$(origin_main)"
 
 echo "--- 15b. --pr refuses what it must not land ---"
 new_sandbox

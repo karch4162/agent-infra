@@ -429,6 +429,8 @@ assert_not_contains "prs-all/others-mergeable-silent" "$out" "#13"
 assert_not_contains "prs-all/others-non-save-silent" "$out" "#14"
 assert_eq "prs-all/own-not-duplicated" "1" "$(grep -c '#8 ' "$BOX/out.txt")"
 assert_eq "prs-all/two-lines" "2" "$(grep -c . "$BOX/out.txt")"
+# gh pr list stops at 30 by default; a vault with more open PRs must still be seen.
+assert_contains "prs-all/not-first-page-only" "$(grep -v -- '--author' "$BOX/gh.log" | tail -n 1)" "--limit 500"
 unset GH_PRS GH_ALL_PRS
 
 # ========= --mirrors: one line per BEHIND mirror, nothing else (INNOV-428) =====

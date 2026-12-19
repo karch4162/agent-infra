@@ -208,7 +208,7 @@ case "${1:-}" in
       (cd "$VAULT" 2>/dev/null && gh pr list --author @me --state open \
           --json number,title,createdAt,mergeable,url,headRefName --jq "$jq_tsv" 2>/dev/null) |
         awk '{ print "own\t" $0 }'
-      (cd "$VAULT" 2>/dev/null && gh pr list --state open \
+      (cd "$VAULT" 2>/dev/null && gh pr list --state open --limit 500 \
           --json number,title,createdAt,mergeable,url,headRefName --jq "$jq_tsv" 2>/dev/null) |
         awk '{ print "all\t" $0 }'
     } |
