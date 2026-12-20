@@ -30,7 +30,7 @@ function graphOf(notes) {
     links.push({ source: ids[0], target: 'a_0', relation: 'cites', source_file: n });
     hyperedges.push({ id: `h_${stem(n)}`, nodes: ids, source_file: n });
   }
-  // a.md's hyperedge spans e.md and f.md nodes: it loses them as members.
+  // a.md's hyperedges span e.md and f.md nodes: they lose them as members.
   hyperedges.push({ id: 'h_span', nodes: ['a_0', 'b_0', '_drafts_e_0'], source_file: 'a.md' });
   hyperedges.push({ id: 'h_thin', nodes: ['a_1', '_drafts_f_1'], source_file: 'a.md' });
   return { directed: false, graph: { hyperedges, schema_version: 1 }, nodes, links, hyperedges };
@@ -75,14 +75,16 @@ for (const eol of ['\n', '\r\n']) {
     const r = run(root);
     assert.equal(r.status, 0, r.stdout + r.stderr);
     assert.equal(r.stdout.trim().split('\n')[0],
-      'PRUNE: OK - pruned 2 deleted note(s), 4 node(s); 4 edge(s), 3 hyperedge(s) dropped');
+      'PRUNE: OK - pruned 2 deleted note(s), 4 node(s); 4 edge(s), 2 hyperedge(s) dropped');
     const g = JSON.parse(read(root, 'graph.json'));
     assert.deepEqual([...new Set(g.nodes.map((n) => n.source_file))].sort(), ['a.md', 'b.md', 'c.md', 'd.md']);
     const ids = new Set(g.nodes.map((n) => n.id));
     for (const l of g.links) assert.ok(ids.has(l.source) && ids.has(l.target), JSON.stringify(l));
     for (const list of [g.hyperedges, g.graph.hyperedges]) {
-      assert.deepEqual(list.map((h) => h.id), ['h_a', 'h_b', 'h_c', 'h_d', 'h_span']);
+      assert.deepEqual(list.map((h) => h.id), ['h_a', 'h_b', 'h_c', 'h_d', 'h_span', 'h_thin']);
       assert.deepEqual(list.find((h) => h.id === 'h_span').nodes, ['a_0', 'b_0']);
+      // graphify keeps a hyperedge while one member survives (build_from_json, #1916)
+      assert.deepEqual(list.find((h) => h.id === 'h_thin').nodes, ['a_1']);
     }
     assert.equal(g.graph.schema_version, 1);
     assert.deepEqual(Object.keys(JSON.parse(read(root, 'manifest.json'))),
@@ -253,6 +255,8 @@ test('real graphify: pruned --update passes the shrink guard and matches a full 
     assert.deepEqual(p.nodes, p.full_nodes);
     assert.deepEqual(p.node_sf, p.full_node_sf);
     assert.deepEqual(p.edge_sf, p.full_edge_sf);
+    assert.deepEqual(p.hyper, p.full_hyper);
+    assert.ok(p.hyper.some(([id, m]) => id === 'h_span' && m.length === 1), JSON.stringify(p.hyper));
     const n = parity('noprune');
     assert.equal(n.wrote, false, 'without the prune the shrink guard must refuse the update');
   });

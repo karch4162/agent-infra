@@ -41,6 +41,9 @@ def chunk(rel, version):
              {"source": ids[0], "target": "a_0_v0", "relation": "cites", "confidence": "EXTRACTED",
               "source_file": rel}]
     hyper = [{"id": f"h_{stem}", "label": "h", "nodes": ids, "relation": "form", "source_file": rel}]
+    if rel == "a.md":  # owned by a surviving note, one member in a deleted one
+        hyper.append({"id": "h_span", "label": "h", "nodes": [ids[0], "_drafts_f_0_v0"], "relation": "form",
+                      "source_file": rel})
     return {"nodes": nodes, "edges": edges, "hyperedges": hyper}
 
 
@@ -97,4 +100,6 @@ print(json.dumps({
     "full_node_sf": sf(d for _, d in F.nodes(data=True)),
     "edge_sf": sf(graph["links"]),
     "full_edge_sf": sf(d for _, _, d in F.edges(data=True)),
+    "hyper": sorted([h["id"], sorted(h["nodes"])] for h in graph.get("hyperedges", [])),
+    "full_hyper": sorted([h["id"], sorted(h["nodes"])] for h in F.graph.get("hyperedges", [])),
 }))

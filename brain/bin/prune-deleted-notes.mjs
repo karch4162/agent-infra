@@ -18,7 +18,8 @@
 //   nodes       whose source_file is a deleted note
 //   links       whose source_file is a deleted note, or with a pruned endpoint
 //   hyperedges  whose source_file is a deleted note; survivors lose pruned
-//               members, and one left with fewer than 2 members is dropped
+//               members, and one left with no member is dropped (graphify's
+//               build_from_json keeps a single-member hyperedge, #1916)
 // in both copies graphify writes (top-level `hyperedges` and `graph.hyperedges`).
 // ponytail: graphify also drops source_file-less nodes the prune leaves isolated;
 // every node in a wiki graph carries a source_file, so that pass is not mirrored.
@@ -146,7 +147,7 @@ const links = (graph.links || []).filter((l) => !hit(l) && !prunedIds.has(l.sour
 const pruneHyper = (list) => (Array.isArray(list) ? list : [])
   .filter((h) => !hit(h))
   .map((h) => (Array.isArray(h.nodes) ? { ...h, nodes: h.nodes.filter((id) => !prunedIds.has(id)) } : h))
-  .filter((h) => !Array.isArray(h.nodes) || h.nodes.length >= 2);
+  .filter((h) => !Array.isArray(h.nodes) || h.nodes.length > 0);
 
 const before = { links: (graph.links || []).length, hyper: (graph.hyperedges || []).length };
 const next = { ...graph, nodes };
