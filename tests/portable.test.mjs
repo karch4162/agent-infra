@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, realpathSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readdirSync, writeFileSync, readFileSync, existsSync, rmSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -476,4 +476,20 @@ test('version compares the installed manifest against release tags and never gue
   const offline = f.run('version', '--remote', join(f.dir, 'missing.git'));
   assert.equal(offline.state, 'unknown', JSON.stringify(offline));
   assert.ok(offline.reason);
+});
+
+test('maintenance dispatch refuses --vault so a script cannot write outside the locked vault (INNOV-505)', t => {
+  const f = fixture(t); f.run('init', '--vault', f.source);
+  const s = f.run('session', 'start', '--session', 'm-505');
+  const other = join(f.dir, 'other'); mkdirSync(join(other, 'wiki'), { recursive: true }); mkdirSync(join(other, 'logs'));
+  for (const args of [['--vault', other], [`--vault=${other}`]]) {
+    const r = f.run('run', 'freshness.mjs', '--session', 'm-505', '--args', JSON.stringify(args));
+    assert.equal(r.exit, 1, JSON.stringify(r));
+    assert.match(r.error, /--vault/);
+  }
+  assert.deepEqual(readdirSync(join(other, 'logs')), [], 'the other vault was written');
+  mkdirSync(join(s.path, 'logs'), { recursive: true });
+  const ok = f.run('run', 'freshness.mjs', '--session', 'm-505', '--args', '[]');
+  assert.equal(ok.exit, 0, JSON.stringify(ok));
+  assert.equal(readdirSync(join(s.path, 'logs')).length, 1, 'freshness wrote into the selected vault');
 });
