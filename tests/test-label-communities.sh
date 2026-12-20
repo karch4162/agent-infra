@@ -1889,10 +1889,14 @@ run_forward_suite() { # tag [crlf]
     "dir: [$(ls "$cdir" | tr '\n' ' ')]" "stubs: [$(cat "$cdir"/*.md)]"
   assert_eq "forward-$tag/freshness-link-resolves" "" "$(dead_links "$box")"
   # Idempotent: a rerun keeps the alias (carried from its own prior stub) and
-  # rewrites nothing.
+  # rewrites nothing. The CRLF variant re-reads the forwarded alias from a
+  # CRLF stub, as an autocrlf checkout hands it over.
+  local f
+  for f in "$cdir"/*.md; do crlf_if "$f" "${2:-}"; done
   cp -r "$cdir" "$box/stubs.before"
   run_stubs "$box" >/dev/null
   assert_eq "forward-$tag/rerun-byte-identical" "" "$(diff -r "$box/stubs.before" "$cdir" 2>&1)"
+  assert_grep "forward-$tag/rerun-keeps-alias" '"_COMMUNITY_TillController"' "$(grep -l 'community_ids: \[1\]' "$cdir"/*.md)"
 }
 run_forward_suite lf
 run_forward_suite crlf crlf
@@ -1920,7 +1924,9 @@ run_stubs "$box" >/dev/null
 f1="$dir/communities/_COMMUNITY_First Home.md"
 assert_grep "carry/night1-old-forwarded" '"_COMMUNITY_Old"' "$f1" "stub: [$(cat "$f1" 2>/dev/null)]"
 assert_grep "carry/night1-older-carried" '"_COMMUNITY_Older"' "$f1"
-# Night 2: the same nodes now sit in community 7 under a new name.
+# Night 2: the same nodes now sit in community 7 under a new name. The night-1
+# stub is read back CRLF, as an autocrlf vault checks it out.
+for f in "$dir/communities/"*.md; do crlf_if "$f" crlf; done
 # 15 new members keep Jaccard to the night-1 stub under 0.5, so nothing inherits
 # its filename and every old name must travel as an alias.
 printf '{"nodes":[%s,%s,%s,%s],"links":[]}\n' "$(seq_nodes 4 m 7 src/m.ts)" "$(seq_nodes 6 n 7 src/n.ts)" "$(seq_nodes 15 p 7 src/p.ts)" "$(seq_nodes 5 q 8 src/q.ts)" >"$dir/graph.json"

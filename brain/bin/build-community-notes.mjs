@@ -207,8 +207,9 @@ for (const name of names) {
     for (const [base, p] of prior) {
       // A placeholder or a derived name never inherits a prior filename: those
       // are what a cleared name is replaced with, and `x` landing in
-      // `_COMMUNITY_Gamma.md` keeps [[_COMMUNITY_Gamma]] resolving to the
-      // cluster that name was just cleared from (INNOV-346).
+      // `_COMMUNITY_Gamma.md` would make the cleared name the FILENAME of the
+      // cluster it was just cleared from (INNOV-346). The old name may still
+      // resolve there as an alias, by containment: step 4 (INNOV-502).
       if (!isNamedLabel(rawName) || derived.has(nameKey(rawName))) continue;
       const score = jaccard(set, p.members);
       if (score >= 0.5) candidates.push({ rawName, base, score, priorLabel: p.label });
@@ -399,8 +400,9 @@ and rebuild.
   //    cluster absorbed into a 132-member one is Jaccard ~0.06 but plainly the
   //    same code. No majority, no alias. Forwarded names are themselves prior
   //    aliases next run, so they carry forward until a live name reclaims them.
-  //    ponytail: aliases only accumulate (bounded by how many names ever died
-  //    over these members); prune by age if a stub's alias list gets unwieldy.
+  //    ponytail: aliases only accumulate; under nightly re-clustering a stub
+  //    gains one per name that dies over its members, with no expiry. Prune by
+  //    age (or drop names no wiki note links) if alias lists get unwieldy.
   const liveKeys = new Set([...resolvable].map(nameKey));
   const forwarded = new Map(); // fileBase -> [alias]
   for (const base of [...prior.keys()].sort()) {
