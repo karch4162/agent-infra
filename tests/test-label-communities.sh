@@ -1834,6 +1834,151 @@ run_label "$box" --digest demo >/dev/null
 assert_eq "wiki-label-mirror-scope/basename-still-preserved" "anotes" "$(jexpr "$box/out.txt" "d[0].preserved['1']")" \
   "digest: [$(cat "$box/out.txt")]"
 
+# ================================================================= PART N ===
+# INNOV-502 — a name reconcile demotes (or a rebuild drops) used to vanish with
+# nothing pointing at its replacement, so every [[_COMMUNITY_<old>]] in the wiki
+# went dead the same night. The old name now rides as an alias on the stub that
+# holds most of the old members (containment |old∩new|/|old| >= 0.5, not
+# Jaccard), earlier aliases carry forward, and the label guard's stale count is
+# reconcile's own member-overlap test, not id existence.
+
+echo "--- N. demoted names forward as aliases; guard counts by members (INNOV-502) ---"
+
+FRESH_MJS="$REPO_ROOT/brain/bin/freshness.mjs"
+dead_links() { # box -> freshness report lines naming _COMMUNITY_ targets
+  ( cd "$1" && BRAIN_ROOT="$(to_native "$1/vault")" node "$(to_native "$FRESH_MJS")" --stdout ) 2>/dev/null | grep -F '`_COMMUNITY_' || true
+}
+
+# Absorbed: "TillController" (8 members) now sits inside a 132-member cluster —
+# containment 1.0, Jaccard ~0.06. Reconcile demotes it to a derived name.
+write_absorbed_mirror() { # box [crlf]
+  local box="$1" dir="$1/vault/graphify/demo"
+  mkdir -p "$dir/communities" "$box/vault/wiki"
+  printf '{"nodes":[%s,%s,%s],"links":[]}\n' \
+    "$(seq_nodes 8 t 1 src/till.ts)" "$(seq_nodes 124 o 1 src/orders.ts)" "$(seq_nodes 3 s 2 src/side.ts)" >"$dir/graph.json"
+  {
+    printf '# Graph Report\n\n## Community Hubs (Navigation)\n'
+    printf -- '- [[_COMMUNITY_TillController|TillController]]\n- [[_COMMUNITY_Side Panel|Side Panel]]\n\n'
+    printf '## Communities\n'
+    printf '### Community 1 - "TillController"\nNodes (8): %s\n\n' "$(seq_list 8 t)"
+    printf '### Community 2 - "Side Panel"\nNodes (3): s1, s2, s3\n'
+  } >"$dir/demo-GRAPH_REPORT.md"
+  crlf_if "$dir/demo-GRAPH_REPORT.md" "${2:-}"
+  write_prior_stub "$box" "_COMMUNITY_TillController" "TillController" t1 t2 t3 t4 t5 t6 t7 t8
+  crlf_if "$dir/communities/_COMMUNITY_TillController.md" "${2:-}"
+  printf 'See [[_COMMUNITY_TillController]].\n' >"$box/vault/wiki/till-note.md"
+}
+
+run_forward_suite() { # tag [crlf]
+  local tag="$1" box cdir
+  box="$(mktemp -d "$TMPROOT/boxXXXXXX")"
+  write_absorbed_mirror "$box" "${2:-}"
+  status="$(run_label "$box" --reconcile demo)"
+  assert_grep "forward-$tag/tillcontroller-demoted" 'TillController' "$box/err.txt"
+  status="$(run_stubs "$box")"
+  assert_eq "forward-$tag/stubs-exit-0" "0" "$status" "stderr: [$(cat "$box/stubs.err")]"
+  cdir="$box/vault/graphify/demo/communities"
+  # INNOV-346 still holds: the derived name never takes the old filename.
+  if [[ ! -f "$cdir/_COMMUNITY_TillController.md" ]]; then
+    pass "forward-$tag/old-filename-not-reused"
+  else
+    fail "forward-$tag/old-filename-not-reused" "dir: [$(ls "$cdir" | tr '\n' ' ')]"
+  fi
+  assert_eq "forward-$tag/old-name-aliased-on-absorbing-stub" "1" \
+    "$(grep -l '"_COMMUNITY_TillController"' "$cdir"/*.md 2>/dev/null | xargs grep -l 'community_ids: \[1\]' 2>/dev/null | wc -l | tr -d ' ')" \
+    "dir: [$(ls "$cdir" | tr '\n' ' ')]" "stubs: [$(cat "$cdir"/*.md)]"
+  assert_eq "forward-$tag/freshness-link-resolves" "" "$(dead_links "$box")"
+  # Idempotent: a rerun keeps the alias (carried from its own prior stub) and
+  # rewrites nothing.
+  cp -r "$cdir" "$box/stubs.before"
+  run_stubs "$box" >/dev/null
+  assert_eq "forward-$tag/rerun-byte-identical" "" "$(diff -r "$box/stubs.before" "$cdir" 2>&1)"
+}
+run_forward_suite lf
+run_forward_suite crlf crlf
+
+# Negative control: without the stub step the old name has no target, i.e.
+# freshness can fail on this fixture (a suite that cannot fail proves nothing).
+box="$(mktemp -d "$TMPROOT/boxXXXXXX")"
+write_absorbed_mirror "$box"
+rm -f "$box/vault/graphify/demo/communities/"*.md
+assert_ne "forward/control-dead-without-target" "" "$(dead_links "$box")"
+
+# Carry forward: night 1 forwards "Old" (with its own earlier alias "Older") to
+# the stub holding its members; night 2 re-clusters again and both still resolve.
+box="$(mktemp -d "$TMPROOT/boxXXXXXX")"
+dir="$box/vault/graphify/demo"
+mkdir -p "$dir/communities"
+printf '{"nodes":[%s,%s],"links":[]}\n' "$(seq_nodes 4 m 1 src/m.ts)" "$(seq_nodes 6 n 1 src/n.ts)" >"$dir/graph.json"
+printf '# R\n\n## Communities\n### Community 1 - "First Home"\nNodes (10): m1\n' >"$dir/demo-GRAPH_REPORT.md"
+{
+  printf -- '---\ngenerated: true\ncommunity_ids: [9]\nnode_count: 4\naliases:\n  - "_COMMUNITY_Older"\nmembers:\n'
+  printf '  - "m%d"\n' 1 2 3 4
+  printf -- '---\n\n# Old\n'
+} >"$dir/communities/_COMMUNITY_Old.md"
+run_stubs "$box" >/dev/null
+f1="$dir/communities/_COMMUNITY_First Home.md"
+assert_grep "carry/night1-old-forwarded" '"_COMMUNITY_Old"' "$f1" "stub: [$(cat "$f1" 2>/dev/null)]"
+assert_grep "carry/night1-older-carried" '"_COMMUNITY_Older"' "$f1"
+# Night 2: the same nodes now sit in community 7 under a new name.
+# 15 new members keep Jaccard to the night-1 stub under 0.5, so nothing inherits
+# its filename and every old name must travel as an alias.
+printf '{"nodes":[%s,%s,%s,%s],"links":[]}\n' "$(seq_nodes 4 m 7 src/m.ts)" "$(seq_nodes 6 n 7 src/n.ts)" "$(seq_nodes 15 p 7 src/p.ts)" "$(seq_nodes 5 q 8 src/q.ts)" >"$dir/graph.json"
+printf '# R\n\n## Communities\n### Community 7 - "Second Home"\nNodes (10): m1\n\n### Community 8 - "Unrelated"\nNodes (5): q1\n' >"$dir/demo-GRAPH_REPORT.md"
+run_stubs "$box" >/dev/null
+holder="$(grep -l 'community_ids: \[7\]' "$dir/communities/"*.md)"
+assert_eq "carry/night2-all-old-names-on-one-stub" "3" \
+  "$(grep -cE '"_COMMUNITY_(Old|Older|First Home)"' "$holder")" "stub: [$(cat "$holder")]"
+assert_not_grep "carry/night2-unrelated-gets-none" '_COMMUNITY_Old' "$dir/communities/_COMMUNITY_Unrelated.md"
+
+# No majority: the old members split three ways (1/3 each), so no alias is made.
+box="$(mktemp -d "$TMPROOT/boxXXXXXX")"
+dir="$box/vault/graphify/demo"
+mkdir -p "$dir/communities"
+printf '{"nodes":[%s,%s,%s],"links":[]}\n' "$(seq_nodes 2 a 1 src/a.ts)" "$(seq_nodes 2 b 2 src/b.ts)" "$(seq_nodes 2 c 3 src/c.ts)" >"$dir/graph.json"
+printf '# R\n\n## Communities\n### Community 1 - "Part A"\nNodes (2): a1\n\n### Community 2 - "Part B"\nNodes (2): b1\n\n### Community 3 - "Part C"\nNodes (2): c1\n' >"$dir/demo-GRAPH_REPORT.md"
+write_prior_stub "$box" "_COMMUNITY_Split Up" "Split Up" a1 a2 b1 b2 c1 c2
+run_stubs "$box" >/dev/null
+assert_eq "split/no-alias-without-majority" "0" "$(cat "$dir/communities/"*.md | grep -c 'Split Up')"
+
+# A forwarded name never shadows a live one: "Part A" is live again, so the
+# prior stub's alias of that spelling must not land on another stub.
+box="$(mktemp -d "$TMPROOT/boxXXXXXX")"
+dir="$box/vault/graphify/demo"
+mkdir -p "$dir/communities"
+printf '{"nodes":[%s,%s],"links":[]}\n' "$(seq_nodes 2 a 1 src/a.ts)" "$(seq_nodes 10 z 2 src/z.ts)" >"$dir/graph.json"
+printf '# R\n\n## Communities\n### Community 1 - "Part A"\nNodes (2): a1\n\n### Community 2 - "Zed"\nNodes (10): z1\n' >"$dir/demo-GRAPH_REPORT.md"
+{
+  printf -- '---\ngenerated: true\ncommunity_ids: [9]\nnode_count: 4\naliases:\n  - "_COMMUNITY_part a"\nmembers:\n'
+  printf '  - "z%d"\n' 1 2 3 4
+  printf -- '---\n\n# Gone Name\n'
+} >"$dir/communities/_COMMUNITY_Gone Name.md"
+run_stubs "$box" >/dev/null
+assert_grep "shadow/dead-name-forwarded" '"_COMMUNITY_Gone Name"' "$dir/communities/_COMMUNITY_Zed.md"
+assert_not_grep "shadow/live-name-not-forwarded" '_COMMUNITY_part a' "$dir/communities/_COMMUNITY_Zed.md"
+
+# Label guard count == reconcile's demoted count on a full reshuffle: every id
+# survives, every member moved. The id-only count said 0 stale here.
+box="$(mktemp -d "$TMPROOT/boxXXXXXX")"
+dir="$box/vault/graphify/demo"
+mkdir -p "$dir"
+printf '{"nodes":[%s,%s,%s],"links":[]}\n' "$(seq_nodes 3 x 1 src/x.ts)" "$(seq_nodes 3 y 2 src/y.ts)" "$(seq_nodes 3 z 3 src/z.ts)" >"$dir/graph.json"
+printf '# R\n\n## Communities\n### Community 1 - "Alpha"\nNodes (3): a1, a2, a3\n\n### Community 2 - "Beta"\nNodes (3): b1, b2, b3\n\n### Community 3 - "Gamma"\nNodes (3): g1, g2, g3\n' \
+  >"$dir/demo-GRAPH_REPORT.md"
+crlf_if "$dir/demo-GRAPH_REPORT.md" crlf
+status="$(run_label "$box" --stale demo)"
+assert_eq "guard-stale/exit-0" "0" "$status" "stderr: [$(cat "$box/err.txt")]"
+assert_eq "guard-stale/counts-member-reshuffle" "3 3" "$(cat "$box/out.txt")"
+run_label "$box" --reconcile demo >/dev/null
+assert_grep "guard-stale/matches-reconcile-demoted" '3 name(s) no longer describe' "$box/err.txt" "stderr: [$(cat "$box/err.txt")]"
+# A report that matches its graph counts nothing stale.
+status="$(run_label "$box" --stale demo)"
+assert_eq "guard-stale/current-report-zero" "0 3" "$(cat "$box/out.txt")"
+# Nothing to conclude: no graph → `unknown`, still exit 0.
+rm -f "$dir/graph.json"
+status="$(run_label "$box" --stale demo)"
+assert_eq "guard-stale/unknown-exit-0" "0|unknown" "$status|$(cat "$box/out.txt")"
+
 # ================================================================= SUMMARY ==
 echo
 echo "$PASSED passed, $FAILED failed"

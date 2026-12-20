@@ -50,7 +50,7 @@
 # an obsolete clustering and names the remedy. A refusal whose report is still
 # FRESH gets one quiet line instead (SPO-366) — for a vault-labeled mirror that
 # refusal is the permanent correct steady state, not a defect. Staleness is a
-# fraction of the report's named ids, LABEL_STALE_THRESHOLD percent (default 10).
+# fraction of the report's names (id gone or members moved), LABEL_STALE_THRESHOLD percent (default 10).
 # Neither arm ever auto-overwrites — the decision stays human.
 #
 # SCOPE AUDIT (INNOV-267/268): before a mirror is published, its graph is checked
@@ -353,13 +353,14 @@ freeze_bump() { # mirror_name -> echoes the new consecutive count (>= 1)
 freeze_clear() { rm -f "$(freeze_file "$1")" 2>/dev/null || true; }
 
 # Does the preserved report still describe the mirrored graph? Echoes
-# `<missing> <total>` community ids, or `unknown` when nothing can be concluded
+# `<stale> <total>` named headings, or `unknown` when nothing can be concluded
 # (no node carries a community, either file unreadable, node/module broken).
-# The comparison itself lives in label-guard.mjs, shared with /brain:label's
-# membership-staleness check — one definition, as with the count rule.
-freeze_staleness() { # report_path graph_path
+# The test is reconcile's own (label-communities.mjs --stale: the id is gone or
+# its members moved), so this count cannot say "19 of 702" while the reconcile
+# below replaces 666 names, as the id-only count did (INNOV-502).
+freeze_staleness() { # mirror_name
   local out
-  out="$(node "$LABEL_GUARD" --stale "$1" "$2" 2>/dev/null || true)"
+  out="$(BRAIN_ROOT="$VAULT" node "$SCRIPT_DIR/label-communities.mjs" --stale "$1" 2>/dev/null || true)"
   if [[ "$out" =~ ^[0-9]+[[:space:]]+[0-9]+$ ]]; then printf '%s\n' "$out"; else printf 'unknown\n'; fi
 }
 
@@ -758,7 +759,7 @@ for repo in "${repos[@]}"; do
       # could not run is this machine's tooling, not a plugin defect, so it is
       # never worth a ticket.
       stale_missing=""; stale_total=""
-      read -r stale_missing stale_total <<<"$(freeze_staleness "$dst/$name-GRAPH_REPORT.md" "$dst/graph.json")" || true
+      read -r stale_missing stale_total <<<"$(freeze_staleness "$name")" || true
       stale_verdict="fresh"
       if [[ "$stale_missing" =~ ^[0-9]+$ && "$stale_total" =~ ^[0-9]+$ && "$stale_missing" -gt 0 ]]; then
         # Integer percent, no bc: missing/total >= T/100  <=>  missing*100 >= total*T.
@@ -772,7 +773,7 @@ for repo in "${repos[@]}"; do
         # Two different sentences, never conflated (INNOV-277/279): we measured
         # and it is fine, vs we could not measure.
         if [[ "$stale_total" =~ ^[0-9]+$ && "$stale_total" -gt 0 ]]; then
-          stale_note="$stale_missing of $stale_total named ids stale, under the ${STALE_THRESHOLD}% threshold; nothing to do"
+          stale_note="$stale_missing of $stale_total names stale, under the ${STALE_THRESHOLD}% threshold; nothing to do"
         else
           stale_note="staleness not measurable from this graph.json, so nothing is claimed either way; quiet per INNOV-262 — a check that could not run is this machine's tooling, not a plugin defect"
         fi
@@ -789,9 +790,10 @@ for repo in "${repos[@]}"; do
           } >&2
         fi
         {
-          echo "  OBSOLETE CLUSTERING: $stale_missing of $stale_total community ids named in the preserved"
-          echo "  report are absent from the graph.json just mirrored. graphify re-mints community ids on"
-          echo "  every rebuild, so the report you are keeping is describing clusters that no longer exist —"
+          echo "  OBSOLETE CLUSTERING: $stale_missing of $stale_total names in the preserved report no longer"
+          echo "  describe a cluster in the graph.json just mirrored (their id is gone or their members"
+          echo "  moved). graphify re-clusters on every rebuild, so the report you are keeping is describing"
+          echo "  clusters that no longer exist —"
           echo "  the guard is now protecting stale text, not labels. Remedy: run /brain:label $name to"
           echo "  re-derive the labels against the current graph.json."
         } >&2
