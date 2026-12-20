@@ -240,12 +240,17 @@ write_node_dispatcher() {
   mkdir -p "$dir"
   {
     printf '#!/usr/bin/env bash\n'
-    printf '# test stub: real node for label-guard.mjs, no-op for everything else\n'
+    printf '# test stub: real node for label-guard.mjs and the read-only\n'
+    printf '# label-communities.mjs --stale count (INNOV-502), no-op for everything else\n'
+    printf 'lc=; st=\n'
     printf 'for a in "$@"; do\n'
     printf '  case "$a" in\n'
     printf '    *label-guard.mjs) exec %q "$@" ;;\n' "$REAL_NODE"
+    printf '    *label-communities.mjs) lc=1 ;;\n'
+    printf '    --stale) st=1 ;;\n'
     printf '  esac\n'
     printf 'done\n'
+    printf '[[ -n "$lc" && -n "$st" ]] && exec %q "$@"\n' "$REAL_NODE"
     [[ -n "$prelude" ]] && printf '%s\n' "$prelude"
     printf 'exit 0\n'
   } >"$dir/node"
@@ -1125,6 +1130,38 @@ if grep -qi 'obsolete' "$box/err.txt"; then
     "stderr: [$(cat "$box/err.txt")]"
 else
   pass "freeze/empty-graph-makes-no-obsolete-claim"
+fi
+
+# --- F3b. INNOV-502: ids that survive a full member reshuffle are still stale.
+# Every id 1..10 is in graph.json, but each heading's stated members are gone.
+# The id-only count called this 0 stale while reconcile replaced every name.
+write_members_report() { # file member_prefix
+  local i
+  {
+    printf '# Graph Report\n\n## Communities\n\n'
+    for ((i = 1; i <= 10; i++)); do
+      printf '### Community %d - "Vault Label %d"\nNodes (1): %s%d\n\n' "$i" "$i" "$2" "$i"
+    done
+  } >"$1"
+}
+box="$(new_freeze_box 1 10)"
+write_members_report "$box/$DST_REL" gone
+status="$(run_sync "$box")"
+if grep -qi 'obsolete clustering: 10 of 10' "$box/err.txt"; then
+  pass "freeze/member-reshuffle-is-obsolete"
+else
+  fail "freeze/member-reshuffle-is-obsolete" \
+    "same ids, moved members: the staleness count must be reconcile's (10 of 10)" \
+    "stderr: [$(cat "$box/err.txt")]"
+fi
+# Negative control: the same report with members still in place is fresh.
+box="$(new_freeze_box 1 10)"
+write_members_report "$box/$DST_REL" n
+status="$(run_sync "$box")"
+if grep -qi 'obsolete' "$box/err.txt"; then
+  fail "freeze/members-in-place-not-obsolete" "stderr: [$(cat "$box/err.txt")]"
+else
+  pass "freeze/members-in-place-not-obsolete"
 fi
 
 # --- F4. the counter is CONSECUTIVE: a successful copy resets it ----------
