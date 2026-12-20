@@ -195,13 +195,24 @@ fi
   echo "  across ALL sessions — the session-changed list alone cannot see this."
   echo "  /brain:save runs the refresh on this verdict; declining needs a stated reason,"
   echo "  recorded with this line."
-  if [[ "$D" -gt 0 ]]; then
+  if [[ "$D" -gt 0 ]] && ! grep -Eq '"source_file": *"([^"]*/)?(log|hot|index)\.md"' "$VAULT/graphify-out/graph.json"; then
+    # INNOV-504: prune-deleted-notes.mjs drops the deleted notes from the
+    # committed graph first, so the narrowed --update passes the shrink guard and
+    # extracts only the changed notes, whatever this machine's cache holds.
+    echo "  $D of them are deleted notes: step 5c prunes their nodes from the committed"
+    echo "  graph (prune-deleted-notes.mjs), then runs the narrowed wiki --update."
+    echo "  Cost: $((N - D)) changed note(s) to extract; deleted notes are pruned, not"
+    echo "  extracted, and no full build is needed. Remedy: run /brain:save step 5c,"
+    echo "  then commit graphify-out/, and re-run:"
+  elif [[ "$D" -gt 0 ]]; then
     # INNOV-351, measured on graphify 0.8.46: --update prunes the deleted notes'
     # nodes in memory, then the #479 shrink guard refuses to write the smaller
     # graph.json, and the update has already saved a manifest without them, so a
     # re-run reports nothing to update. The phantom nodes survive for good.
     # Re-measured on 0.9.79 (INNOV-393): same outcome, the update's to_json
     # refuses 4 < 7 nodes and the next detect_incremental lists no deletions.
+    # Pruning (INNOV-504) does not apply while meta-note nodes need the
+    # INNOV-408 migration, which is a full build anyway.
     echo "  $D of them are deleted notes. An incremental wiki --update cannot drop their"
     echo "  nodes: graphify's shrink guard (#479) refuses the smaller graph, and the update"
     echo "  has already forgotten the deletions. Remedy: rm graphify-out/graph.json, then"
