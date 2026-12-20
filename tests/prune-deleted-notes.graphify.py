@@ -71,7 +71,8 @@ for n in MODIFIED:
 
 prune = None
 if mode == "prune":
-    p = subprocess.run(["node", script, "--vault", str(root)], capture_output=True, text=True)
+    p = subprocess.run(["node", script], capture_output=True, text=True,
+                       env={**os.environ, "BRAIN_ROOT": str(root), "CLAUDE_PROJECT_DIR": ""})
     prune = p.stdout.strip()
     assert p.returncode == 0, prune + p.stderr
 

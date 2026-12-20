@@ -34,8 +34,9 @@
 // source_file is relative to graphify's scan root, wiki/ (`x.md`), or absolute.
 //
 // Usage:
-//   BRAIN_ROOT=<vault> node prune-deleted-notes.mjs      # from the vault root also works
-//   node prune-deleted-notes.mjs --vault <path> [--dry-run]
+//   BRAIN_ROOT=<vault> node prune-deleted-notes.mjs [--dry-run]   # from the vault root also works
+// No --vault flag: the portable dispatcher (core/runtime.mjs) sets BRAIN_ROOT to the
+// vault it holds the write lock on, and a caller-supplied path must not move the writes.
 //
 // Contract (save/SKILL.md step 5c and tests/prune-deleted-notes.test.mjs):
 //   exit 0 "PRUNE: OK - pruned N deleted note(s), M node(s); E edge(s), H hyperedge(s) dropped"
@@ -60,18 +61,16 @@ import { bashBin } from '../core/runtime.mjs';
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 
-let vault = process.env.BRAIN_ROOT || process.env.CLAUDE_PROJECT_DIR || process.cwd();
+const vault = resolve(process.env.BRAIN_ROOT || process.env.CLAUDE_PROJECT_DIR || process.cwd());
 let dryRun = false;
 for (let i = 2; i < process.argv.length; i++) {
   const a = process.argv[i];
-  if (a === '--vault' && process.argv[i + 1]) vault = process.argv[++i];
-  else if (a === '--dry-run') dryRun = true;
+  if (a === '--dry-run') dryRun = true;
   else {
-    console.error(`usage: prune-deleted-notes.mjs [--vault <path>] [--dry-run]`);
+    console.error(`usage: prune-deleted-notes.mjs [--dry-run]`);
     process.exit(2);
   }
 }
-vault = resolve(vault);
 const graphPath = resolve(vault, 'graphify-out/graph.json');
 
 const out = (code, line) => { console.log(line); process.exit(code); };

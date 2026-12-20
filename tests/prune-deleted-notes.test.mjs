@@ -11,7 +11,8 @@ const PARITY = resolve(import.meta.dirname, 'prune-deleted-notes.graphify.py');
 const git = (cwd, ...args) =>
   spawnSync('git', ['-C', cwd, '-c', 'user.email=t@t', '-c', 'user.name=t',
     '-c', 'maintenance.auto=false', '-c', 'gc.auto=0', ...args], { encoding: 'utf8' });
-const run = (vault, ...extra) => spawnSync('node', [SCRIPT, '--vault', vault, ...extra], { encoding: 'utf8' });
+const run = (vault, ...extra) => spawnSync('node', [SCRIPT, ...extra],
+  { encoding: 'utf8', env: { ...process.env, BRAIN_ROOT: vault, CLAUDE_PROJECT_DIR: '' } });
 
 const NOTES = ['a.md', 'b.md', 'c.md', 'd.md', '_drafts/e.md', '_drafts/f.md'];
 const stem = (n) => n.replace('/', '_').replace('.md', '');
@@ -109,6 +110,18 @@ test('--dry-run reports and writes nothing', (t) => {
   assert.equal(r.status, 0);
   assert.match(r.stdout, /^PRUNE: OK - pruned 2 deleted note\(s\), 4 node\(s\).*\(dry run, nothing written\)/);
   assert.deepEqual(snapshot(root), before);
+});
+
+test('--vault is refused: a caller cannot move the writes off BRAIN_ROOT', (t) => {
+  const locked = vault(t);
+  const other = vault(t);
+  deleteAndEdit(locked);
+  deleteAndEdit(other);
+  const before = [snapshot(locked), snapshot(other)];
+  const r = run(locked, '--vault', other);
+  assert.equal(r.status, 2, r.stdout + r.stderr);
+  assert.match(r.stderr, /usage: prune-deleted-notes\.mjs \[--dry-run\]/);
+  assert.deepEqual([snapshot(locked), snapshot(other)], before);
 });
 
 test('INNOV-408 meta-note nodes: FULL, the migration is a full build', (t) => {
