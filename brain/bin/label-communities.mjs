@@ -843,7 +843,7 @@ if (argv.includes('--stale')) {
         total++;
         if (!moved.has(id) && (!m.members.has(id) || isStale(m, id))) stale++;
       }
-      if (total) out = `${stale} ${total}`;
+      if (m.reportLabels.size) out = `${stale} ${total}`; // all-filler is "0 0", not unknown
     }
   } catch {
     /* missing or unreadable mirror: nothing to conclude */

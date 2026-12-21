@@ -1977,9 +1977,10 @@ assert_eq "guard-stale/exit-0" "0" "$status" "stderr: [$(cat "$box/err.txt")]"
 assert_eq "guard-stale/counts-member-reshuffle" "3 3" "$(cat "$box/out.txt")"
 run_label "$box" --reconcile demo >/dev/null
 assert_grep "guard-stale/matches-reconcile-demoted" '3 name(s) no longer describe' "$box/err.txt" "stderr: [$(cat "$box/err.txt")]"
-# A report that matches its graph counts nothing stale.
+# A report that matches its graph counts nothing stale. Reconcile replaced all three
+# names with derived filler, which can never be lost, so none count (INNOV-506).
 status="$(run_label "$box" --stale demo)"
-assert_eq "guard-stale/current-report-zero" "0 3" "$(cat "$box/out.txt")"
+assert_eq "guard-stale/current-report-zero" "0 0" "$(cat "$box/out.txt")"
 # Nothing to conclude: no graph → `unknown`, still exit 0.
 rm -f "$dir/graph.json"
 status="$(run_label "$box" --stale demo)"
