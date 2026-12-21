@@ -188,6 +188,7 @@ function readMirror(repo, at = {}) {
   return {
     wiki: repo === WIKI, dir, reportPath, report, reportLabels, reportMembers, reportSizes, members, degree,
     provenance: readProvenance(dir), anchors: readAnchors(dir),
+    nodeKeys: new Set(nodes.map(nodeKey)),
     nodeCount: nodes.length, linkCount: links.length,
   };
 }
@@ -465,6 +466,34 @@ function remapNames(m, inPlaceIds, takenNames) {
     out.set(s.id, { name: s.label, from: s.oldId });
     usedOld.add(s.oldId);
     usedNames.add(nameKey(s.label));
+  }
+  return out;
+}
+
+// INNOV-507: headings a kept report carries that are no name anyone can lose.
+//   - orphan: none of the heading's members (its anchor, else its stated sample)
+//     is a node in graph.json at all; the cluster it named has nothing left.
+//   - duplicate: another heading with this name survives this run (kept in place
+//     or remapped), and this heading's stated members sit in that cluster. A
+//     same-name heading whose members are elsewhere can still be a real lost name.
+// A heading that is itself kept in place or moved is never cruft, and one with
+// no members to check is not either (we know nothing about it: preserve).
+// --stale skips these; --reconcile drops the ones on absent ids.
+function cruftHeadings(m, preserved, remapped) {
+  const survivors = new Map(Object.entries(preserved).map(([id, l]) => [nameKey(l), Number(id)]));
+  const keep = new Set(Object.keys(preserved).filter((id) => remapped[id] === undefined).map(Number));
+  for (const r of Object.values(remapped)) keep.add(r.from);
+  const out = new Set();
+  for (const [id, label] of m.reportLabels) {
+    if (keep.has(id) || !isNamedLabel(label)) continue;
+    const stated = m.reportMembers.get(id) ?? [];
+    const claimed = m.anchors.get(nameKey(label)) ?? new Set(stated);
+    if (!claimed.size) continue;
+    if (![...claimed].some((k) => m.nodeKeys.has(k))) { out.add(id); continue; }
+    const at = survivors.get(nameKey(label));
+    if (at === undefined || at === id || !stated.length) continue;
+    const there = new Set((m.members.get(at) ?? []).map(nodeKey));
+    if (stated.filter((k) => there.has(k)).length / stated.length >= STALE_OVERLAP) out.add(id);
   }
   return out;
 }
@@ -834,7 +863,9 @@ if (argv.includes('--stale')) {
     const repo = argVal('--stale');
     const m = readMirror(repo);
     if (m.report !== null && m.members.size) {
-      const moved = new Set(Object.values(classify(repo, m).remapped).map((r) => r.from));
+      const { preserved, remapped } = classify(repo, m);
+      const moved = new Set(Object.values(remapped).map((r) => r.from));
+      const cruft = cruftHeadings(m, preserved, remapped);
       let stale = 0, total = 0, named = 0;
       for (const [id, label] of m.reportLabels) {
         if (!isNamedLabel(label)) continue;
@@ -842,6 +873,8 @@ if (argv.includes('--stale')) {
         // Filler is re-derived, never lost: graphify re-mints ids every nightly, so
         // counting it read "684 of 689 stale" on an unchanged POS (INNOV-506).
         if (isDerivedFiller(m, id, label)) continue;
+        // Orphan and duplicate headings name nothing reconcile could lose (INNOV-507).
+        if (cruft.has(id)) continue;
         total++;
         if (!moved.has(id) && (!m.members.has(id) || isStale(m, id))) stale++;
       }
@@ -1072,14 +1105,18 @@ if (argv.includes('--reconcile')) {
   }
   const keepLinkNames = new Set(Object.values(remapped).map((r) => nameKey(r.label)));
   const movedFrom = new Set(Object.values(remapped).map((r) => r.from));
-  let text = transformReport(m, finalLabels, preservedIds, keepLinkNames, { dropOrphans: movedFrom });
+  // Cruft on an absent id goes whether or not its name moved (INNOV-507); cruft
+  // on a live id was demoted above, since that id needs a heading.
+  const cruft = new Set([...cruftHeadings(m, preserved, remapped)].filter((id) => !m.members.has(id)));
+  let text = transformReport(m, finalLabels, preservedIds, keepLinkNames, { dropOrphans: new Set([...movedFrom, ...cruft]) });
   // The sync label guard's floor is the report's named-heading count, and a
   // move onto a live id whose own (stale) name went nowhere replaces one name
   // with another. Dropping the moved name's orphan heading would then lower the
-  // floor, so keep the orphans in that case: a duplicate heading over an absent
-  // id adds no members to the stub.
-  if (countNamedLabels(text) < countNamedLabels(m.report))
-    text = transformReport(m, finalLabels, preservedIds, keepLinkNames, { dropOrphans: false });
+  // floor, so keep those orphans in that case: a duplicate heading over an absent
+  // id adds no members to the stub. Cruft is never kept for the floor, the same
+  // trade --apply makes for orphans, so its drop is not counted as a loss.
+  if (countNamedLabels(text) + cruft.size < countNamedLabels(m.report))
+    text = transformReport(m, finalLabels, preservedIds, keepLinkNames, { dropOrphans: cruft });
 
   // Sidecar: record the derived replacements, and seed an anchor for every kept
   // name that has none — without one, a mirror that only ever syncs would stay

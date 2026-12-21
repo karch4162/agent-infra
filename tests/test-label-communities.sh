@@ -1073,6 +1073,7 @@ crlf_if() { if [[ "${2:-}" == crlf ]]; then sed -i 's/\r*$/\r/' "$1"; fi; }
 
 # n1..n$1 as a comma list
 seq_list() { local i out=""; for ((i = 1; i <= $1; i++)); do out="$out${out:+, }$2$i"; done; printf '%s' "$out"; }
+cnode() { printf '{"id":"%s","label":"%s","community":%d,"source_file":"%s"}' "$1" "$1" "$2" "$3"; }
 seq_nodes() { # count prefix community file
   local i sep=""
   for ((i = 1; i <= $1; i++)); do
@@ -1199,12 +1200,14 @@ run_reconcile_suite() { # tag [crlf]
   assert_grep "reconcile-$tag/demotion-is-reported" 'Gamma' "$box/err.txt"
   assert_eq "reconcile-$tag/replacement-recorded-derived" "derived" \
     "$(jexpr "$box/$SIDECAR_REL" "d.labels['3'].provenance")" "sidecar: [$(cat "$box/$SIDECAR_REL" 2>/dev/null)]"
-  assert_eq "reconcile-$tag/named-count-kept" "5" \
+  # 4: "Old Orphan" is cruft and goes (INNOV-507), the same trade --apply makes.
+  assert_eq "reconcile-$tag/named-count-kept" "4" \
     "$(node "$(to_native "$REPO_ROOT/brain/bin/label-guard.mjs")" --count "$(to_native "$box/$REPORT_REL")")"
-  # The moved name's orphan heading goes; an orphan whose name moved nowhere stays.
+  # The moved name's orphan heading goes, and so does an orphan whose members left
+  # graph.json (INNOV-507: before, it stayed until /brain:label).
   assert_grep "reconcile-$tag/delta-follows-its-members-to-4" '### Community 4 - "Delta"' "$box/$REPORT_REL"
   assert_not_grep "reconcile-$tag/moved-orphan-heading-dropped" '### Community 7 - ' "$box/$REPORT_REL"
-  assert_grep "reconcile-$tag/unmoved-orphan-kept" '### Community 9 - "Old Orphan"' "$box/$REPORT_REL"
+  assert_not_grep "reconcile-$tag/memberless-orphan-dropped" 'Old Orphan' "$box/$REPORT_REL"
   # Kept names get an anchor, so a sync-only mirror leaves the sample check.
   assert_eq "reconcile-$tag/kept-names-anchored" "a1,a2,a3|b1,b2,b3|d1,d2,d3" \
     "$(jexpr "$box/$SIDECAR_REL" "[d.anchors.alpha,d.anchors.beta,d.anchors.delta].map(String).join('|')")"
@@ -1964,11 +1967,15 @@ assert_grep "shadow/dead-name-forwarded" '"_COMMUNITY_Gone Name"' "$dir/communit
 assert_not_grep "shadow/live-name-not-forwarded" '_COMMUNITY_part a' "$dir/communities/_COMMUNITY_Zed.md"
 
 # Label guard count == reconcile's demoted count on a full reshuffle: every id
-# survives, every member moved. The id-only count said 0 stale here.
+# survives, every member moved (split three ways, so no cluster fits a name).
+# The id-only count said 0 stale here.
 box="$(mktemp -d "$TMPROOT/boxXXXXXX")"
 dir="$box/vault/graphify/demo"
 mkdir -p "$dir"
-printf '{"nodes":[%s,%s,%s],"links":[]}\n' "$(seq_nodes 3 x 1 src/x.ts)" "$(seq_nodes 3 y 2 src/y.ts)" "$(seq_nodes 3 z 3 src/z.ts)" >"$dir/graph.json"
+printf '{"nodes":[%s,%s,%s,%s,%s,%s,%s,%s,%s],"links":[]}\n' \
+  "$(cnode a1 1 src/x.ts)" "$(cnode b1 1 src/x.ts)" "$(cnode g1 1 src/x.ts)" \
+  "$(cnode a2 2 src/y.ts)" "$(cnode b2 2 src/y.ts)" "$(cnode g2 2 src/y.ts)" \
+  "$(cnode a3 3 src/z.ts)" "$(cnode b3 3 src/z.ts)" "$(cnode g3 3 src/z.ts)" >"$dir/graph.json"
 printf '# R\n\n## Communities\n### Community 1 - "Alpha"\nNodes (3): a1, a2, a3\n\n### Community 2 - "Beta"\nNodes (3): b1, b2, b3\n\n### Community 3 - "Gamma"\nNodes (3): g1, g2, g3\n' \
   >"$dir/demo-GRAPH_REPORT.md"
 crlf_if "$dir/demo-GRAPH_REPORT.md" crlf
@@ -1996,7 +2003,7 @@ for variant in lf crlf; do
   dir="$box/vault/graphify/demo"
   mkdir -p "$dir"
   printf '{"nodes":[%s,%s,%s],"links":[]}\n' "$(seq_nodes 3 x 2 src/x.ts)" "$(seq_nodes 3 y 3 src/y.ts)" "$(seq_nodes 3 z 1 src/z.ts)" >"$dir/graph.json"
-  printf '# R\n\n## Communities\n### Community 1 - "x-filler"\nNodes (3): x1, x2, x3\n\n### Community 2 - "y-filler"\nNodes (3): y1, y2, y3\n\n### Community 3 - "Hand Named"\nNodes (3): z1, z2, z3\n\n### Community 4 - "y-hand-edited"\nNodes (3): q1, q2, q3\n' \
+  printf '# R\n\n## Communities\n### Community 1 - "x-filler"\nNodes (3): x1, x2, x3\n\n### Community 2 - "y-filler"\nNodes (3): y1, y2, y3\n\n### Community 3 - "Hand Named"\nNodes (3): z1, z2, z3\n\n### Community 4 - "y-hand-edited"\nNodes (3): x1, y1, z1\n' \
     >"$dir/demo-GRAPH_REPORT.md"
   crlf_if "$dir/demo-GRAPH_REPORT.md" "$variant"
   printf '{"version":1,"repo":"demo","labels":{"1":{"name":"x-filler","provenance":"derived"},"2":{"name":"y-filler","provenance":"derived"},"4":{"name":"y-derived","provenance":"derived"}}}\n' \
@@ -2004,7 +2011,8 @@ for variant in lf crlf; do
   run_label "$box" --stale demo >/dev/null
   # Negative control: before the fix this read "3 4" (both fillers + the gone id).
   # "y-hand-edited" no longer matches its derived record, so it is a human name, and
-  # its cluster (q*) is gone: that one IS lost and must still count.
+  # its members are still in the graph, split so no cluster fits: that one IS lost
+  # and must still count. (Members gone from the graph would be cruft, INNOV-507.)
   assert_eq "guard-stale/remint-derived-not-counted-$variant" "1 2" "$(cat "$box/out.txt")" "stderr: [$(cat "$box/err.txt")]"
 done
 # Generic headings only: no name at all, so still nothing to conclude.
@@ -2012,6 +2020,66 @@ printf '# R\n\n## Communities\n### Community 1 - "Community 1"\nNodes (3): z1, z
 rm -f "$dir/.community-labels.json"
 run_label "$box" --stale demo >/dev/null
 assert_eq "guard-stale/generic-only-unknown" "unknown" "$(cat "$box/out.txt")"
+
+# INNOV-507: cruft headings. A kept report carries orphan headings (no node for
+# their members is left in graph.json) and duplicate headings (the same name and
+# members as a heading that survives elsewhere). Neither is a name reconcile can
+# lose, so --stale must not count them, and reconcile drops them on absent ids.
+# Fixture: 10 orphan, 11 moves to id 2, 12 duplicates 11, 13 real lost (members
+# split three ways, no cluster fits), 1 still fits. $1 = id holding the orphan.
+write_cruft_mirror() { # box orphan-id [crlf] [id-offset]
+  local dir="$1/vault/graphify/demo" o="${4:-0}"
+  mkdir -p "$dir"
+  printf '{"nodes":[%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s],"links":[]}\n' \
+    "$(seq_nodes 3 f $((1 + o)) src/fits.ts)" "$(seq_nodes 3 m $((2 + o)) src/moved.ts)" \
+    "$(cnode l1 $((3 + o)) src/p.ts)" "$(cnode p1 $((3 + o)) src/p.ts)" "$(cnode p2 $((3 + o)) src/p.ts)" \
+    "$(cnode l2 $((4 + o)) src/q.ts)" "$(cnode q1 $((4 + o)) src/q.ts)" "$(cnode q2 $((4 + o)) src/q.ts)" \
+    "$(cnode l3 $((5 + o)) src/r.ts)" "$(cnode r1 $((5 + o)) src/r.ts)" "$(cnode r2 $((5 + o)) src/r.ts)" \
+    "$(cnode s1 $((6 + o)) src/s.ts)" "$(cnode s2 $((6 + o)) src/s.ts)" >"$dir/graph.json"
+  {
+    printf '# R\n\n## Community Hubs (Navigation)\n'
+    printf -- '- [[_COMMUNITY_Fits Name|Fits Name]]\n- [[_COMMUNITY_Orphan Name|Orphan Name]]\n'
+    printf -- '- [[_COMMUNITY_Moved Name|Moved Name]]\n- [[_COMMUNITY_Lost Name|Lost Name]]\n\n'
+    printf '## Communities\n### Community 1 - "Fits Name"\nNodes (3): f1, f2, f3\n\n'
+    printf '### Community %d - "Orphan Name"\nNodes (1): gone1\n\n' "$2"
+    printf '### Community 11 - "Moved Name"\nNodes (3): m1, m2, m3\n\n'
+    printf '### Community 12 - "Moved Name"\nNodes (3): m1, m2, m3\n\n'
+    printf '### Community 13 - "Lost Name"\nNodes (3): l1, l2, l3\n'
+  } >"$dir/demo-GRAPH_REPORT.md"
+  crlf_if "$dir/demo-GRAPH_REPORT.md" "${3:-}"
+}
+for variant in lf crlf; do
+  box="$(mktemp -d "$TMPROOT/boxXXXXXX")"
+  dir="$box/vault/graphify/demo"
+  write_cruft_mirror "$box" 10 "$variant"
+  run_label "$box" --stale demo >/dev/null
+  # Negative control: before the fix this read "3 5" (orphan, duplicate, lost).
+  assert_eq "cruft-$variant/stale-skips-orphan-and-duplicate" "1 3" "$(cat "$box/out.txt")" "stderr: [$(cat "$box/err.txt")]"
+  status="$(run_label "$box" --reconcile demo)"
+  assert_eq "cruft-$variant/reconcile-exit-0" "0" "$status" "stderr: [$(cat "$box/err.txt")]"
+  assert_not_grep "cruft-$variant/orphan-heading-dropped" 'Orphan Name' "$dir/demo-GRAPH_REPORT.md" \
+    "report: [$(cat "$dir/demo-GRAPH_REPORT.md")]"
+  assert_not_grep "cruft-$variant/duplicate-heading-dropped" '### Community 12 - ' "$dir/demo-GRAPH_REPORT.md"
+  assert_grep "cruft-$variant/moved-name-at-2" '### Community 2 - "Moved Name"' "$dir/demo-GRAPH_REPORT.md"
+  assert_grep "cruft-$variant/moved-name-link-kept" '[[_COMMUNITY_Moved Name|Moved Name]]' "$dir/demo-GRAPH_REPORT.md"
+  assert_grep "cruft-$variant/real-lost-heading-kept" '### Community 13 - "Lost Name"' "$dir/demo-GRAPH_REPORT.md"
+  assert_eq "cruft-$variant/one-moved-name-heading" "1" "$(grep -c '"Moved Name"' "$dir/demo-GRAPH_REPORT.md")"
+  # Next nightly: every id re-minted. The real lost name still counts until /brain:label.
+  write_cruft_mirror "$TMPROOT/next-$variant" 10 "" 20
+  cp "$TMPROOT/next-$variant/vault/graphify/demo/graph.json" "$dir/graph.json"
+  run_label "$box" --stale demo >/dev/null
+  assert_eq "cruft-$variant/next-nightly-lost-still-counts" "1 3" "$(cat "$box/out.txt")" "report: [$(cat "$dir/demo-GRAPH_REPORT.md")]"
+done
+# The orphan on a re-minted live id (fit 0): not counted, and reconcile keeps the
+# heading under a derived name, because that id holds a live cluster.
+box="$(mktemp -d "$TMPROOT/boxXXXXXX")"
+dir="$box/vault/graphify/demo"
+write_cruft_mirror "$box" 6
+run_label "$box" --stale demo >/dev/null
+assert_eq "cruft/live-orphan-not-counted" "1 3" "$(cat "$box/out.txt")" "stderr: [$(cat "$box/err.txt")]"
+run_label "$box" --reconcile demo >/dev/null
+assert_grep "cruft/live-orphan-demoted-to-derived" '### Community 6 - "s"' "$dir/demo-GRAPH_REPORT.md" \
+  "report: [$(cat "$dir/demo-GRAPH_REPORT.md")]"
 
 # ================================================================= SUMMARY ==
 echo
