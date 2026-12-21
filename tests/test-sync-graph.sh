@@ -1133,7 +1133,8 @@ else
 fi
 
 # --- F3b. INNOV-502: ids that survive a full member reshuffle are still stale.
-# Every id 1..10 is in graph.json, but each heading's stated members are gone.
+# Every id 1..10 is in graph.json, but each heading's stated members moved: they
+# are still in the graph, split over three other clusters, so no cluster fits.
 # The id-only count called this 0 stale while reconcile replaced every name.
 write_members_report() { # file member_prefix
   local i
@@ -1144,8 +1145,18 @@ write_members_report() { # file member_prefix
     done
   } >"$1"
 }
+write_shuffled_report() { # file
+  local i
+  {
+    printf '# Graph Report\n\n## Communities\n\n'
+    for ((i = 1; i <= 10; i++)); do
+      printf '### Community %d - "Vault Label %d"\nNodes (3): n%d, n%d, n%d\n\n' "$i" "$i" \
+        $((i % 10 + 1)) $(((i + 1) % 10 + 1)) $(((i + 2) % 10 + 1))
+    done
+  } >"$1"
+}
 box="$(new_freeze_box 1 10)"
-write_members_report "$box/$DST_REL" gone
+write_shuffled_report "$box/$DST_REL"
 status="$(run_sync "$box")"
 if grep -qi 'obsolete clustering: 10 of 10' "$box/err.txt"; then
   pass "freeze/member-reshuffle-is-obsolete"
@@ -1153,6 +1164,18 @@ else
   fail "freeze/member-reshuffle-is-obsolete" \
     "same ids, moved members: the staleness count must be reconcile's (10 of 10)" \
     "stderr: [$(cat "$box/err.txt")]"
+fi
+# INNOV-507: headings whose members left graph.json entirely are orphan cruft,
+# not lost names (reconcile drops them), so they are not called obsolete.
+box="$(new_freeze_box 1 10)"
+write_members_report "$box/$DST_REL" gone
+status="$(run_sync "$box")"
+if grep -qi 'obsolete' "$box/err.txt"; then
+  fail "freeze/orphan-headings-are-not-obsolete" \
+    "no stated member is in graph.json: cruft, nothing reconcile could lose" \
+    "stderr: [$(cat "$box/err.txt")]"
+else
+  pass "freeze/orphan-headings-are-not-obsolete"
 fi
 # Negative control: the same report with members still in place is fresh.
 box="$(new_freeze_box 1 10)"
