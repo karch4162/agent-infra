@@ -43,6 +43,7 @@
 //   (<repo> may be `graphify-out`, the vault's own wiki concept graph: INNOV-412)
 //   BRAIN_ROOT=<vault> node label-communities.mjs --reconcile <repo>
 //   BRAIN_ROOT=<vault> node label-communities.mjs --reconcile graphify-out --existing <pre-build report>
+//   BRAIN_ROOT=<vault> node label-communities.mjs --stale <repo>   (sync-graph.sh: `<stale> <total>` names, INNOV-502)
 //
 // --reconcile is the save-time half (sync-graph.sh runs it when it KEEPS the
 // vault report over a rebuilt graph.json): names follow their members to the
@@ -813,6 +814,35 @@ if (argVal('--reconcile') === 'graphify-out') {
   process.exit(0);
 }
 
+// --stale <repo>: `<stale> <total>` named headings, for sync-graph.sh's kept-
+// report refusal (INNOV-502). A name is stale when --reconcile would lose it:
+// its id is gone or isStale says its members moved, and no live cluster took it
+// along (remap). This is reconcile's own test; the old id-existence count said
+// "19 of 702 stale" on a mirror where reconcile then replaced 666 names, because
+// a re-minted id survives a full member reshuffle. `unknown` when nothing can
+// be concluded; always exit 0: advisory, never a gate.
+if (argv.includes('--stale')) {
+  let out = 'unknown';
+  try {
+    const repo = argVal('--stale');
+    const m = readMirror(repo);
+    if (m.report !== null && m.members.size) {
+      const moved = new Set(Object.values(classify(repo, m).remapped).map((r) => r.from));
+      let stale = 0, total = 0;
+      for (const [id, label] of m.reportLabels) {
+        if (!isNamedLabel(label)) continue;
+        total++;
+        if (!moved.has(id) && (!m.members.has(id) || isStale(m, id))) stale++;
+      }
+      if (total) out = `${stale} ${total}`;
+    }
+  } catch {
+    /* missing or unreadable mirror: nothing to conclude */
+  }
+  console.log(out);
+  process.exit(0);
+}
+
 if (!existsSync(join(VAULT, 'graphify')) && !existsSync(join(VAULT, WIKI, 'graph.json'))) {
   console.error(`error: no graphify/ or graphify-out/ under '${VAULT}'. Set BRAIN_ROOT or run from the vault.`);
   process.exit(1);
@@ -1091,5 +1121,5 @@ if (argv.includes('--reconcile')) {
   process.exit(0);
 }
 
-console.error('usage: label-communities.mjs --digest [repo ...] [--top N] | --apply <repo> --labels <file.json> [--force] | --reconcile <repo> | --reconcile graphify-out --existing <report.md>');
+console.error('usage: label-communities.mjs --digest [repo ...] [--top N] | --apply <repo> --labels <file.json> [--force] | --reconcile <repo> | --reconcile graphify-out --existing <report.md> | --stale <repo>');
 process.exit(1);
