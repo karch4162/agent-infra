@@ -58,6 +58,8 @@ export function runMaintenance(script, args, vault, session) {
     'scope-audit.mjs', 'resolve-repos.mjs', 'narrow-detect.mjs', 'prune-deleted-notes.mjs', 'sync-graph.sh', 'changed-wiki-notes.sh', 'agent-docs.sh', 'check-concept-graph.sh',
     'check-allowlist.sh', 'check-gitignore.sh', 'check-mirror-source.sh', 'land-save.sh', 'check-hot-budget.sh', 'check-freshness.sh', 'vault-commit.sh', 'drain-findings.mjs'];
   if (!allowed.includes(script) || !Array.isArray(args) || args.some(a => typeof a !== 'string')) throw new Error('Unsupported maintenance script or arguments.');
+  // The runtime picks and locks the vault (BRAIN_ROOT); a --vault override would write elsewhere (INNOV-505).
+  if (args.some(a => /^--vault(=|$)/.test(a))) throw new Error('Maintenance scripts run against the selected vault; --vault is not accepted.');
   return locked(join(vault, '.brain/write.lock'), () => {
     if (script.endsWith('.sh')) {
       const before = git(vault, ['rev-parse', 'HEAD']);
