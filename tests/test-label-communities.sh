@@ -2007,6 +2007,11 @@ for variant in lf crlf; do
   # its cluster (q*) is gone: that one IS lost and must still count.
   assert_eq "guard-stale/remint-derived-not-counted-$variant" "1 2" "$(cat "$box/out.txt")" "stderr: [$(cat "$box/err.txt")]"
 done
+# Generic headings only: no name at all, so still nothing to conclude.
+printf '# R\n\n## Communities\n### Community 1 - "Community 1"\nNodes (3): z1, z2, z3\n' >"$dir/demo-GRAPH_REPORT.md"
+rm -f "$dir/.community-labels.json"
+run_label "$box" --stale demo >/dev/null
+assert_eq "guard-stale/generic-only-unknown" "unknown" "$(cat "$box/out.txt")"
 
 # ================================================================= SUMMARY ==
 echo

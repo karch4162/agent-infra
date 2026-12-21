@@ -835,15 +835,17 @@ if (argv.includes('--stale')) {
     const m = readMirror(repo);
     if (m.report !== null && m.members.size) {
       const moved = new Set(Object.values(classify(repo, m).remapped).map((r) => r.from));
-      let stale = 0, total = 0;
+      let stale = 0, total = 0, named = 0;
       for (const [id, label] of m.reportLabels) {
+        if (!isNamedLabel(label)) continue;
+        named++;
         // Filler is re-derived, never lost: graphify re-mints ids every nightly, so
         // counting it read "684 of 689 stale" on an unchanged POS (INNOV-506).
-        if (!isNamedLabel(label) || isDerivedFiller(m, id, label)) continue;
+        if (isDerivedFiller(m, id, label)) continue;
         total++;
         if (!moved.has(id) && (!m.members.has(id) || isStale(m, id))) stale++;
       }
-      if (m.reportLabels.size) out = `${stale} ${total}`; // all-filler is "0 0", not unknown
+      if (named) out = `${stale} ${total}`; // all-filler is "0 0": nothing to lose, not unknown
     }
   } catch {
     /* missing or unreadable mirror: nothing to conclude */
