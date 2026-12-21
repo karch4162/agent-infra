@@ -1985,6 +1985,28 @@ rm -f "$dir/graph.json"
 status="$(run_label "$box" --stale demo)"
 assert_eq "guard-stale/unknown-exit-0" "0|unknown" "$status|$(cat "$box/out.txt")"
 
+# INNOV-506: an unchanged graph whose community ids were re-minted (graphify numbers
+# them by size, from scratch, every nightly). Same members, new ids. The human name
+# travels by member overlap; the script-derived filler is not a name reconcile keeps
+# (remapNames skips it), so it is not a lost name either. Counting it made every
+# nightly mirror read "684 of 689 stale" (POS) and file a label-count-regression.
+for variant in lf crlf; do
+  box="$(mktemp -d "$TMPROOT/boxXXXXXX")"
+  dir="$box/vault/graphify/demo"
+  mkdir -p "$dir"
+  printf '{"nodes":[%s,%s,%s],"links":[]}\n' "$(seq_nodes 3 x 2 src/x.ts)" "$(seq_nodes 3 y 3 src/y.ts)" "$(seq_nodes 3 z 1 src/z.ts)" >"$dir/graph.json"
+  printf '# R\n\n## Communities\n### Community 1 - "x-filler"\nNodes (3): x1, x2, x3\n\n### Community 2 - "y-filler"\nNodes (3): y1, y2, y3\n\n### Community 3 - "Hand Named"\nNodes (3): z1, z2, z3\n\n### Community 4 - "y-hand-edited"\nNodes (3): q1, q2, q3\n' \
+    >"$dir/demo-GRAPH_REPORT.md"
+  crlf_if "$dir/demo-GRAPH_REPORT.md" "$variant"
+  printf '{"version":1,"repo":"demo","labels":{"1":{"name":"x-filler","provenance":"derived"},"2":{"name":"y-filler","provenance":"derived"},"4":{"name":"y-derived","provenance":"derived"}}}\n' \
+    >"$dir/.community-labels.json"
+  run_label "$box" --stale demo >/dev/null
+  # Negative control: before the fix this read "3 4" (both fillers + the gone id).
+  # "y-hand-edited" no longer matches its derived record, so it is a human name, and
+  # its cluster (q*) is gone: that one IS lost and must still count.
+  assert_eq "guard-stale/remint-derived-not-counted-$variant" "1 2" "$(cat "$box/out.txt")" "stderr: [$(cat "$box/err.txt")]"
+done
+
 # ================================================================= SUMMARY ==
 echo
 echo "$PASSED passed, $FAILED failed"

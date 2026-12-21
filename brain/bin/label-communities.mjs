@@ -345,6 +345,14 @@ function isPreserved(m, id, existing) {
   return nameKey(rec.name ?? '') !== nameKey(existing);
 }
 
+// Is this label the script's own filler for this id (sidecar provenance 'derived',
+// same name)? Reconcile re-derives it rather than carrying it, so it is never a
+// name reconcile loses (INNOV-506).
+const isDerivedFiller = (m, id, label) => {
+  const rec = m.provenance.get(id);
+  return rec?.provenance === 'derived' && nameKey(rec.name ?? '') === nameKey(label);
+};
+
 // Did an agent pick exactly this label for this id (sidecar provenance 'agent')?
 const isAgentName = (m, id, label) => {
   const rec = m.provenance.get(id);
@@ -432,8 +440,7 @@ function remapNames(m, inPlaceIds, takenNames) {
   for (const [oldId, label] of m.reportLabels) {
     if (inPlaceIds.has(oldId) || !isNamedLabel(label)) continue;
     if (takenNames.has(nameKey(label))) continue; // the name already lives at a preserved id
-    const rec = m.provenance.get(oldId);
-    if (rec && rec.provenance === 'derived' && nameKey(rec.name ?? '') === nameKey(label)) continue; // script filler — not worth moving
+    if (isDerivedFiller(m, oldId, label)) continue; // script filler — not worth moving
     if (m.members.has(oldId) && !isStale(m, oldId)) continue; // still describes its own id
     if (!m.reportMembers.get(oldId)?.length && !m.anchors.has(nameKey(label))) continue; // nothing to match on
     movable.push({ oldId, label });
@@ -830,7 +837,9 @@ if (argv.includes('--stale')) {
       const moved = new Set(Object.values(classify(repo, m).remapped).map((r) => r.from));
       let stale = 0, total = 0;
       for (const [id, label] of m.reportLabels) {
-        if (!isNamedLabel(label)) continue;
+        // Filler is re-derived, never lost: graphify re-mints ids every nightly, so
+        // counting it read "684 of 689 stale" on an unchanged POS (INNOV-506).
+        if (!isNamedLabel(label) || isDerivedFiller(m, id, label)) continue;
         total++;
         if (!moved.has(id) && (!m.members.has(id) || isStale(m, id))) stale++;
       }
