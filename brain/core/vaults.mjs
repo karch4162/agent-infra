@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { normalizeRemote } from '../bin/resolve-repos.mjs';
-import { home, digest, readJson, writeJson, locked, git, bashScript } from './runtime.mjs';
+import { home, digest, readJson, writeJson, locked, git, bashScript, pluginRoot } from './runtime.mjs';
 
 // Plain realpathSync leaves a Windows 8.3 short name and its casing exactly as given,
 // while git always reports the long, canonically-cased path — so under a short path
@@ -232,7 +232,7 @@ export function publishSession(vault, id) {
       const files = git(session.path, ['status', '--porcelain', '-z', '--no-renames', '--untracked-files=all']).split('\0').filter(Boolean).map(line => line.slice(3));
       const shown = files.slice(0, 20).join(', ') + (files.length > 20 ? `, and ${files.length - 20} more` : '');
       throw new Error(`Session has uncommitted work; commit or resolve it before publishing. Uncommitted: ${shown}. `
-        + `Commit governance files (CLAUDE.md, .gitignore, brain.json) and reviewed notes on the session branch by name: run vault-commit.sh --session ${id} --args '["-m","MESSAGE","--pr-paths","FILE"]'. `
+        + `Commit governance files (CLAUDE.md, .gitignore, brain.json) and reviewed notes on the session branch by name: node "${join(pluginRoot, 'bin/brain.mjs').replace(/\\/g, '/')}" run vault-commit.sh --session ${id} --args '["-m","MESSAGE","--pr-paths","FILE"]'. `
         + 'Never add them to .saveinclude to get past this; they ship through the reviewed PR.');
     }
     if (!/^brain\/session-[a-f0-9]{24}$/.test(status.branch)) throw new Error('Only a managed session branch may be published.');
