@@ -44,12 +44,12 @@ runs **one tick per repo** with the caps the machine has left (`MAX_WORKERS`,
 `MAX_WAVE_SIZE` (empty = no cap) is the most workers one firing may start across all repos;
 `MAX_WORKERS` caps live workers, not starts. What earlier repos started in the firing comes off
 the start cap handed to later ones, which are still ticked so their CI, merges and closeout run.
-`ALLOWED_MODELS` (comma list, e.g. `opus,gpt-5.6-terra`; empty = any) is passed down as
+`ALLOWED_MODELS` (comma list, e.g. `opus,gpt-6.3-astra`; empty = any) is passed down as
 `WAVE_ALLOWED_MODELS`: a pick whose implementer or reviewer model is outside it is skipped with
 one `ALLOWED_MODELS ...` notice per tick, never swapped. With a list set, a Codex worker is
-pinned to the model checked (`gpt-5.6-terra`) instead of Codex's own default. Every assignment
+pinned to the model checked (`gpt-6.3-astra`) instead of Codex's own default. Every assignment
 pairs Claude with Codex, so a list missing either skips every pick. The list gates the implementer,
-the diff reviewer, the Codex plan reviewer on `plan_first` picks (pinned to `gpt-5.6-terra`; a list
+the diff reviewer, the Codex plan reviewer on `plan_first` picks (pinned to `gpt-6.3-astra`; a list
 without it holds the pick) and `review.sh`'s Codex-quota fallback (`grok`, then `sonnet`, each tried
 only if listed; none listed blocks with `NO CODEX REVIEW`). Before launching a worker the tick
 writes the list to `runs/<ticket>/allowed_models`, where `review.sh` reads it for an Orca worker. It does not gate the Grok challenge,

@@ -70,7 +70,7 @@ if [ "${WAVE_IMPLEMENTER:-claude}" = codex ]; then
     exit 1
   fi
 else
-codex_out="$(cat "$DIFF_FILE" | timeout 900 codex exec -s read-only --model gpt-5.6-terra "$correctness_prompt" 2>"$ROOT/.wave-review.codex-terra.err")"
+codex_out="$(cat "$DIFF_FILE" | timeout 900 codex exec -s read-only --model gpt-6.3-astra "$correctness_prompt" 2>"$ROOT/.wave-review.codex-terra.err")"
 printf '%s\n' "$codex_out" > "$ROOT/.wave-review.codex-terra.log"
 if review_complete "$codex_out"; then
   printf '%s\nREVIEWER: codex-terra\n' "$codex_out"
