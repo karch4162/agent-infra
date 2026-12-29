@@ -493,3 +493,43 @@ test('maintenance dispatch refuses --vault so a script cannot write outside the 
   assert.equal(ok.exit, 0, JSON.stringify(ok));
   assert.equal(readdirSync(join(s.path, 'logs')).length, 1, 'freshness wrote into the selected vault');
 });
+
+// INNOV-511: init and doctor edit governance files (CLAUDE.md, .gitignore) that are off
+// .saveinclude. In a session worktree nobody commits those by hand, so publish must name
+// them and the pinned --pr-paths commit must be enough to clear it.
+test('a session dirtied by governance edits publishes after a --pr-paths commit, .saveinclude unchanged (INNOV-511)', t => {
+  const f = fixture(t);
+  writeFileSync(join(f.source, 'CLAUDE.md'), '| Repo | Scope |\n|---|---|\n');
+  git(f.source, 'add', 'CLAUDE.md'); git(f.source, 'commit', '-m', 'rules'); git(f.source, 'push', f.remote, 'main');
+  const a = f.run('init', '--vault', pathToFileURL(f.remote).href);
+  assert.equal(a.exit, 0, JSON.stringify(a));
+  const s = f.run('session', 'start', '--session', 'gov-1');
+  assert.equal(s.exit, 0, JSON.stringify(s));
+  const allow = readFileSync(join(s.path, '.saveinclude'));
+  // CRLF row: autocrlf vaults check CLAUDE.md out that way.
+  writeFileSync(join(s.path, 'CLAUDE.md'), '| Repo | Scope |\r\n|---|---|\r\n| app | src/ |\r\n');
+  writeFileSync(join(s.path, '.gitignore'), '.brain/\nrepos.local.json\nchats/\nwiki/graphify-out/\n');
+  writeFileSync(join(s.path, 'brain.json'), '{"tracker":{"type":"none"}}\n');
+
+  const refused = f.run('publish', '--session', 'gov-1');
+  assert.equal(refused.exit, 1, JSON.stringify(refused));
+  for (const name of [' .gitignore', ' CLAUDE.md', ' brain.json', '--pr-paths']) assert.ok(refused.error.includes(name), `${name}: ${refused.error}`);
+  assert.match(refused.error, /never add .*\.saveinclude/i);
+
+  // Negative control: the default mode cannot carry them, so the session stays unpublishable.
+  const plain = f.run('run', 'vault-commit.sh', '--session', 'gov-1', '--args', '["-m","save"]');
+  assert.equal(plain.exit, 0, JSON.stringify(plain));
+  assert.equal(f.run('publish', '--session', 'gov-1').exit, 1);
+
+  const commit = f.run('run', 'vault-commit.sh', '--session', 'gov-1', '--args',
+    JSON.stringify(['-m', 'chore: governance', '--pr-paths', 'CLAUDE.md', '.gitignore', 'brain.json']));
+  assert.equal(commit.exit, 0, JSON.stringify(commit));
+  const published = f.run('publish', '--session', 'gov-1');
+  assert.equal(published.state, 'pushed', JSON.stringify(published));
+  assert.equal(git(s.path, 'diff', '--name-only', 'origin/main...HEAD'), '.gitignore\nCLAUDE.md\nbrain.json');
+  assert.deepEqual(readFileSync(join(s.path, '.saveinclude')), allow);
+  // Governance never auto-lands: land leaves it to the reviewed PR.
+  const land = f.run('land', '--session', 'gov-1');
+  assert.equal(land.state, 'skipped', JSON.stringify(land));
+  assert.match(land.verdict, /outside origin\/main's \.saveinclude/);
+});
