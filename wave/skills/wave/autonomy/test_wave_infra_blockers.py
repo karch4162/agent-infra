@@ -79,13 +79,13 @@ class OrcaRuntime(unittest.TestCase):
         self.run_dir.mkdir(parents=True)
         (self.run_dir / "summary.md").write_text("old attempt", encoding="utf-8")
         with mock.patch.dict("os.environ", {"WAVE_SKIP_PREFLIGHT": "1"}):
-            rec = self.rt.spawn(ticket_id="86bcabc", prompt="WAVE WORKER ...", agent="codex", model="gpt-5.6-terra")
+            rec = self.rt.spawn(ticket_id="86bcabc", prompt="WAVE WORKER ...", agent="codex", model="gpt-6.3-astra")
         st = json.loads((self.run_dir / "status.json").read_text(encoding="utf-8"))
         self.assertEqual((st["runtime"], st["state"], st["agent"], st["path"], st["branch"]),
                          ("orca", "running", "codex", "C:/wt/86bcabc", "wave/86bcabc"))
         self.assertEqual(rec.mode, "orca")
         create = self.orca.calls[-1]
-        for flag, value in (("--agent", "codex"), ("--surface", "terminal"), ("--model", "gpt-5.6-terra"),
+        for flag, value in (("--agent", "codex"), ("--surface", "terminal"), ("--model", "gpt-6.3-astra"),
                             ("--base-branch", "origin/development"), ("--repo", "id:r1")):
             self.assertEqual(create[create.index(flag) + 1], value)
         self.assertFalse((self.run_dir / "summary.md").exists())  # a stale summary would read as done

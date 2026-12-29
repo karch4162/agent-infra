@@ -24,7 +24,7 @@ technical_prompt="Review the implementation plan supplied on stdin for $TRACKER_
 critic_prompt="Act as an adversarial reviewer of the implementation plan in .wave-plan.md at the repo root, for $TRACKER_NAME issue $ISSUE. Read it first. You are read-only: do not edit, create, or delete any file. Challenge it: questionable assumptions, unnecessary complexity, a simpler alternative, hidden coupling, tenant or trust boundaries, concurrency, recovery and other failure modes. Cite file:line where the plan's premise lives. Do not repeat ordinary correctness review. End with PLAN VERDICT: APPROVE, REVISE, or NEEDS HUMAN."
 
 # Codex is sandboxed by -s read-only, so it can run beside Grok's guarded run.
-timeout 900 codex exec -s read-only --model gpt-5.6-terra "$technical_prompt" \
+timeout 900 codex exec -s read-only --model gpt-6.3-astra "$technical_prompt" \
   < "$PLAN" > "$LOG.codex-terra.log" 2> "$LOG.codex-terra.err" &
 codex_pid=$!
 
