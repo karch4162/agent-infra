@@ -601,7 +601,7 @@ class WaveRun(unittest.TestCase):
             ticks[env.get("WAVE_ALLOWED_MODELS")] = t.report
             return 0, t.report["notices"], ""
 
-        for allowed in ("opus", " opus , gpt-6.3-astra", ""):
+        for allowed in ("opus", " opus , gpt-6.1-terra", ""):
             with self.subTest(allowed=allowed), tempfile.TemporaryDirectory() as td, \
                  contextlib.redirect_stdout(io.StringIO()) as out, mock.patch.dict(os.environ, {"WAVE_ALLOWED_MODELS": ""}):
                 control, repos = self._control(td, f"ALLOWED_MODELS={allowed}\n")
@@ -612,12 +612,12 @@ class WaveRun(unittest.TestCase):
                 spawns = [e for e in rep["events"] if e["event"] == "would_spawn"]
                 if allowed == "opus":
                     self.assertEqual(spawns, [])
-                    self.assertIn("notice: ALLOWED_MODELS (opus) skipped ENT-9 (model not allowed: gpt-6.3-astra)", out.getvalue())
+                    self.assertIn("notice: ALLOWED_MODELS (opus) skipped ENT-9 (model not allowed: gpt-6.1-terra)", out.getvalue())
                 else:
                     self.assertEqual(rep["notices"], [])
                     # an allowlist pins Codex to the model it checked; no allowlist leaves Codex's own default
                     self.assertEqual([(e["agent"], e["model"]) for e in spawns],
-                                     [("codex", "gpt-6.3-astra" if allowed else None)])
+                                     [("codex", "gpt-6.1-terra" if allowed else None)])
 
     def test_ticks_that_start_nothing_are_not_waves(self):
         with tempfile.TemporaryDirectory() as td, contextlib.redirect_stdout(io.StringIO()):
@@ -1703,15 +1703,15 @@ class PlanReviewerAllowedModels(unittest.TestCase):
             rep, codex, loops, _ = self._spawn(td, "opus")
         self.assertEqual((codex, loops), ([], []))   # the reviewer never ran on a disallowed model
         held = [e for e in rep["events"] if e["event"] == "plan_held"]
-        self.assertEqual([e["reason"] for e in held], ["plan reviewer model not allowed: gpt-6.3-astra"])
+        self.assertEqual([e["reason"] for e in held], ["plan reviewer model not allowed: gpt-6.1-terra"])
         self.assertNotIn("spawned", [e["event"] for e in rep["events"]])
 
     def test_plan_reviewer_is_pinned_to_the_checked_model(self):
         with tempfile.TemporaryDirectory() as td:
-            rep, codex, loops, at_launch = self._spawn(td, "opus,gpt-6.3-astra")
+            rep, codex, loops, at_launch = self._spawn(td, "opus,gpt-6.1-terra")
         self.assertEqual(len(codex), 1)
-        self.assertEqual(codex[0][codex[0].index("--model") + 1], "gpt-6.3-astra")
-        self.assertEqual(at_launch, ["opus,gpt-6.3-astra\n"])   # on disk before the worker exists
+        self.assertEqual(codex[0][codex[0].index("--model") + 1], "gpt-6.1-terra")
+        self.assertEqual(at_launch, ["opus,gpt-6.1-terra\n"])   # on disk before the worker exists
 
     def test_no_list_leaves_the_plan_reviewer_unchanged(self):
         with tempfile.TemporaryDirectory() as td:

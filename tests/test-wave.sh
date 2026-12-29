@@ -497,14 +497,14 @@ assert_eq "allowed-unset/exit-0" "0" "$st"
 assert_contains "allowed-unset/grok" "$(cat "$BOX/out.txt")" "REVIEWER: grok-fallback (codex quota exhausted)"
 # Grok and Sonnet both outside the list: blocks, neither runs
 rm -f "$STUB/claude.calls"
-st="$(WAVE_ALLOWED_MODELS='opus, GPT-6.3-Astra' CODEX_QUOTA=1 RISK=0 grok_run review.sh "$FB_OUT")"
+st="$(WAVE_ALLOWED_MODELS='opus, GPT-6.1-Terra' CODEX_QUOTA=1 RISK=0 grok_run review.sh "$FB_OUT")"
 assert_eq "allowed-none/exit-1" "1" "$st"
 assert_contains "allowed-none/NO" "$(cat "$BOX/out.txt")" "NO CODEX REVIEW: Codex quota exhausted and no fallback"
 assert_eq "allowed-none/no-grok" "" "$(cat "$STUB/grok.n" 2>/dev/null)"
 assert_eq "allowed-none/no-sonnet" "" "$(cat "$STUB/claude.calls" 2>/dev/null)"
 # an Orca worker has no WAVE_* env: the list comes from the file the tick wrote into the run; Grok is skipped
 mkdir -p "$BOX/.claude/wave/runs/abc-7"
-printf 'opus,gpt-6.3-astra,sonnet\r\n' >"$BOX/.claude/wave/runs/abc-7/allowed_models"
+printf 'opus,gpt-6.1-terra,sonnet\r\n' >"$BOX/.claude/wave/runs/abc-7/allowed_models"
 # the run's list wins over an env/config.env value that would allow Grok
 st="$(WAVE_ALLOWED_MODELS=grok,sonnet CODEX_QUOTA=1 RISK=0 grok_run review.sh "$FB_OUT")"
 assert_eq "allowed-status/exit-0" "0" "$st"
