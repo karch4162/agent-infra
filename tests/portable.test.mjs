@@ -498,7 +498,7 @@ test('maintenance dispatch refuses --vault so a script cannot write outside the 
 });
 
 test('list arguments go plainly after --, and the JSON form still works (INNOV-512)', t => {
-  const f = fixture(t); f.run('init', '--vault', f.source);
+  const f = fixture(t); const bound = f.run('init', '--vault', f.source);
   const repo = join(f.dir, 'repo'); mkdirSync(join(repo, 'src'), { recursive: true }); mkdirSync(join(repo, 'my lib'));
   writeFileSync(join(repo, 'src/a.js'), 'a'); writeFileSync(join(repo, 'my lib/b.js'), 'b');
   git(repo, 'init', '-b', 'main');
@@ -511,6 +511,13 @@ test('list arguments go plainly after --, and the JSON form still works (INNOV-5
     [f.run('status', '--', 'x'), /takes no arguments after --/],
     [prepare('--scopes', '[src]'), /--scopes is not valid JSON.*after --/],
   ]) { assert.equal(r.exit, 1, JSON.stringify(r)); assert.match(r.error, why); }
+  // A rejected scope list must not have rewritten the repo's own ignore file first.
+  writeFileSync(join(repo, '.graphifyignore'), 'mine\n');
+  for (const args of [['--'], ['--', '--src'], ['--scopes', '[]']]) {
+    const r = f.run('graph', 'build', '--root', repo, '--vault', bound.vault.path, '--stack', 'node-ts', '--session', 'm-512', ...args);
+    assert.equal(r.exit, 1, JSON.stringify(r)); assert.match(r.error, /scope/i);
+    assert.equal(readFileSync(join(repo, '.graphifyignore'), 'utf8'), 'mine\n', args.join(' '));
+  }
 });
 
 // Only a real PowerShell shows the quote stripping: spawnSync argv never passes through a shell.
