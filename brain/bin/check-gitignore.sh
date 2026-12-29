@@ -210,7 +210,8 @@ if [[ $FIX -eq 1 ]]; then
   else
     echo "    git -C \"$VAULT\" commit -o .gitignore -m 'chore: ignore plugin-required paths'"
   fi
-  echo "  In a managed portable session, commit it through the dispatcher instead, which supplies the pin:"
+  echo "  In a managed portable session, commit it through the dispatcher instead,"
+  echo "  which supplies the pin (on Windows run it in Git Bash; PowerShell 5.1 strips the JSON quotes):"
   # pwd -W: a native path on Windows, where the host shell may be PowerShell.
   echo "    node \"$(cd "$SCRIPT_DIR" && { pwd -W 2>/dev/null || pwd; })/brain.mjs\" run vault-commit.sh --session ID --args '[\"-m\",\"chore: $NAME\",\"--pr-paths\",\"$NAME\"]'"
   exit 0

@@ -513,7 +513,7 @@ test('a session dirtied by governance edits publishes after a --pr-paths commit,
 
   const refused = f.run('publish', '--session', 'gov-1');
   assert.equal(refused.exit, 1, JSON.stringify(refused));
-  for (const name of [' .gitignore', ' CLAUDE.md', ' brain.json', 'brain.mjs" run vault-commit.sh --session gov-1', '--pr-paths']) assert.ok(refused.error.includes(name), `${name}: ${refused.error}`);
+  for (const name of [' .gitignore', ' CLAUDE.md', ' brain.json', 'brain.mjs" run vault-commit.sh --session gov-1', '--pr-paths', 'Git Bash']) assert.ok(refused.error.includes(name), `${name}: ${refused.error}`);
   assert.match(refused.error, /never add .*\.saveinclude/i);
 
   // Negative control: the default mode cannot carry them, so the session stays unpublishable.

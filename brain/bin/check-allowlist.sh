@@ -211,7 +211,8 @@ if [[ $FIX -eq 1 ]]; then
   echo "  Nothing was removed or reordered — existing entries are byte-identical."
   echo "  .saveinclude is a governance file and is NOT in the allowlist, so commit it"
   echo "  deliberately:  git -C \"$VAULT\" commit -o .saveinclude -m 'chore: allowlist required paths'"
-  echo "  In a managed portable session, commit it through the dispatcher instead, which supplies the pin:"
+  echo "  In a managed portable session, commit it through the dispatcher instead,"
+  echo "  which supplies the pin (on Windows run it in Git Bash; PowerShell 5.1 strips the JSON quotes):"
   # pwd -W: a native path on Windows, where the host shell may be PowerShell.
   echo "    node \"$(cd "$SCRIPT_DIR" && { pwd -W 2>/dev/null || pwd; })/brain.mjs\" run vault-commit.sh --session ID --args '[\"-m\",\"chore: .saveinclude\",\"--pr-paths\",\".saveinclude\"]'"
   drafts_advisory
