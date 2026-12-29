@@ -47,7 +47,7 @@ export function graphStatus(root, extractor) {
   try {
     // INNOV-414: a checkout with no graph feeds no mirror and fires no hook. That is a
     // defect to repair, never 'unknown' or optional; doctor reports it as a failure.
-    if (!existsSync(join(root, 'graphify-out/graph.json'))) return { state: 'uncovered', reason: 'No code graph in this checkout; nothing feeds the vault mirror.', remedy: 'graph build --root REPO --stack STACK [--scopes \'["src"]\']' };
+    if (!existsSync(join(root, 'graphify-out/graph.json'))) return { state: 'uncovered', reason: 'No code graph in this checkout; nothing feeds the vault mirror.', remedy: 'graph build --root REPO --stack STACK [-- src]' };
     const record = readJson(join(root, 'graphify-out/brain-inputs.json'));
     if (!record) return { state: 'unknown', reason: 'No input fingerprint recorded; use committed-structure freshness only.' };
     if (record.version !== 1 || !record.inputs?.hash) return { state: 'unknown', reason: 'Unsupported fingerprint record.' };
