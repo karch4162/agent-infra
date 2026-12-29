@@ -211,6 +211,7 @@ if [[ $FIX -eq 1 ]]; then
   echo "  Nothing was removed or reordered — existing entries are byte-identical."
   echo "  .saveinclude is a governance file and is NOT in the allowlist, so commit it"
   echo "  deliberately:  git -C \"$VAULT\" commit -o .saveinclude -m 'chore: allowlist required paths'"
+  echo "  In a managed portable session, use vault-commit.sh --pr-paths .saveinclude instead (references/portable.md)."
   drafts_advisory
   exit 0
 fi

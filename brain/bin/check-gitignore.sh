@@ -210,6 +210,7 @@ if [[ $FIX -eq 1 ]]; then
   else
     echo "    git -C \"$VAULT\" commit -o .gitignore -m 'chore: ignore plugin-required paths'"
   fi
+  echo "  In a managed portable session, use vault-commit.sh --pr-paths $NAME instead (references/portable.md)."
   exit 0
 fi
 

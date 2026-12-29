@@ -150,6 +150,8 @@ Resolve the vault as `$BRAIN_ROOT` (else cwd). **Pinned graphify version: `0.9.7
 
 ## Repairs (ask before R1 and R9 — they touch global installs)
 
+**Committing a governance repair (R7, R8, R10, R11, or a `brain.json` tracker).** These files are outside `.saveinclude`, so no default save commits them. In the user's own vault checkout, leave the commit to the user. In a managed session worktree (portable host), commit each repaired file on the session branch with `vault-commit.sh --pr-paths` as soon as the repair is approved, or it blocks the whole session from publishing ([references/portable.md](../../references/portable.md), "Governance edits in a session"). Never suggest adding `CLAUDE.md`, `.gitignore` or another governance file to `.saveinclude`: every later save could then rewrite the vault's rules unreviewed.
+
 - **R1 — broken graphify launcher (the reparse-point case).** Clean-reinstall to the pinned version:
   ```bash
   uv tool uninstall graphifyy 2>/dev/null || true
@@ -178,22 +180,22 @@ Resolve the vault as `$BRAIN_ROOT` (else cwd). **Pinned graphify version: `0.9.7
   ```bash
   BRAIN_ROOT=<vault> bash "${CLAUDE_PLUGIN_ROOT}/bin/check-allowlist.sh" --fix
   ```
-  **Appends only** — never overwrites, reorders, or removes, and never re-seeds from the template. A vault's `.saveinclude` is customized (one real vault carries `prototypes/hub/my-account/`), and a template overwrite would silently drop those entries. Each appended line is commented with which command needs it. Show the diff and confirm before running — this is a governance file. Afterwards it must be **committed deliberately**: `.saveinclude` is not in the allowlist, so no brain command will ever commit it for you.
+  **Appends only** — never overwrites, reorders, or removes, and never re-seeds from the template. A vault's `.saveinclude` is customized (one real vault carries `prototypes/hub/my-account/`), and a template overwrite would silently drop those entries. Each appended line is commented with which command needs it. Show the diff and confirm before running — this is a governance file. Afterwards it must be **committed deliberately**: `.saveinclude` is not in the allowlist, so no default save will commit it (see the top of this section).
 - **R8 — vault .gitignore missing plugin-required entries.** Append them:
   ```bash
   BRAIN_ROOT=<vault> bash "${CLAUDE_PLUGIN_ROOT}/bin/check-gitignore.sh" --fix                # .gitignore
   BRAIN_ROOT=<vault> bash "${CLAUDE_PLUGIN_ROOT}/bin/check-gitignore.sh" --attributes --fix   # .gitattributes (created if absent)
   ```
-  **Appends only** — never overwrites, reorders, or removes, and never re-seeds from the template. A vault's `.gitignore` is customized (users add their own private patterns), and a template overwrite would silently drop them. Each appended line is commented with why the plugin needs it. Show the diff and confirm before running — this is a governance file. Afterwards commit it **deliberately**: `.gitignore` is not in the allowlist, so no brain command will ever commit it for you.
+  **Appends only** — never overwrites, reorders, or removes, and never re-seeds from the template. A vault's `.gitignore` is customized (users add their own private patterns), and a template overwrite would silently drop them. Each appended line is commented with why the plugin needs it. Show the diff and confirm before running — this is a governance file. Afterwards commit it **deliberately**: `.gitignore` is not in the allowlist, so no default save will commit it (see the top of this section).
 
 - **R9 — shadowing install.** **Never run it for the user.** Show the uninstall commands check 12 printed (`claude plugin uninstall <key> --scope <scope>`; project/local scope must run from that project), recommend keeping one — normally the newest, user-scoped — and run only the ones the user confirms. Then restart the session and re-run check 12.
 - **R10 — stale command prefix in the vault's CLAUDE.md.** Rewrite it:
   ```bash
   BRAIN_ROOT=<vault> bash "${CLAUDE_PLUGIN_ROOT}/bin/check-command-prefix.sh" --fix
   ```
-  Rewrites **only** stale `/<ns>:<skill>` tokens, in place — line endings and every other byte survive, and a file with nothing stale is not touched. Show the diff and confirm first. Afterwards commit it **deliberately**: `CLAUDE.md` is a governance file outside `.saveinclude`, so `vault-commit.sh` refuses it by design and no brain command will commit it for you.
+  Rewrites **only** stale `/<ns>:<skill>` tokens, in place — line endings and every other byte survive, and a file with nothing stale is not touched. Show the diff and confirm first. Afterwards commit it **deliberately**: `CLAUDE.md` is a governance file outside `.saveinclude`, so `vault-commit.sh` refuses it by design unless it is named with `--pr-paths` (see the top of this section).
 
-- **R11 — vault graph guidance behind the template.** **Ask first via AskUserQuestion, never auto-edit.** For each passage check 16 named, show the vault's current wording beside the template's (`${CLAUDE_PLUGIN_ROOT}/templates/CLAUDE.brain.md`) and offer to replace it with the template's. Keep every vault-specific line the owner added, and leave passages the user declines as they are. Re-run check 16. Afterwards commit `CLAUDE.md` **deliberately**: it is a governance file outside `.saveinclude`, so `vault-commit.sh` refuses it by design and no brain command will commit it for you.
+- **R11 — vault graph guidance behind the template.** **Ask first via AskUserQuestion, never auto-edit.** For each passage check 16 named, show the vault's current wording beside the template's (`${CLAUDE_PLUGIN_ROOT}/templates/CLAUDE.brain.md`) and offer to replace it with the template's. Keep every vault-specific line the owner added, and leave passages the user declines as they are. Re-run check 16. Afterwards commit `CLAUDE.md` **deliberately**: it is a governance file outside `.saveinclude`, so `vault-commit.sh` refuses it by design unless it is named with `--pr-paths` (see the top of this section).
 
 ## Prevention (why pinning matters)
 

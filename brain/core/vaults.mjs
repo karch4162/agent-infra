@@ -226,7 +226,15 @@ export function publishSession(vault, id) {
   if (!session) throw new Error('Session does not exist.');
   return locked(join(session.path, '.brain/write.lock'), () => {
     const status = vaultStatus({ ...vault, path: session.path });
-    if (status.dirty) throw new Error('Session has uncommitted work; commit or resolve it before publishing.');
+    if (status.dirty) {
+      // INNOV-511: name the files and the remedy. A bare 'commit it' got answered with
+      // 'add CLAUDE.md to .saveinclude', which lets every save commit the vault's rules.
+      const files = git(session.path, ['status', '--porcelain', '-z', '--no-renames', '--untracked-files=all']).split('\0').filter(Boolean).map(line => line.slice(3));
+      const shown = files.slice(0, 20).join(', ') + (files.length > 20 ? `, and ${files.length - 20} more` : '');
+      throw new Error(`Session has uncommitted work; commit or resolve it before publishing. Uncommitted: ${shown}. `
+        + `Commit governance files (CLAUDE.md, .gitignore, brain.json) and reviewed notes on the session branch by name: run vault-commit.sh --session ${id} --args '["-m","MESSAGE","--pr-paths","FILE"]'. `
+        + 'Never add them to .saveinclude to get past this; they ship through the reviewed PR.');
+    }
     if (!/^brain\/session-[a-f0-9]{24}$/.test(status.branch)) throw new Error('Only a managed session branch may be published.');
     git(session.path, ['push', '--set-upstream', 'origin', `${status.branch}:refs/heads/${status.branch}`]);
     return { state: 'pushed', branch: status.branch, commit: status.head, merged: false, note: 'Open and review a PR before merging trusted knowledge. Other default-branch checkouts will see this after merge.' };
