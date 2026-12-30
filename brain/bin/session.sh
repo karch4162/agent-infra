@@ -22,7 +22,7 @@
 # can see, which is what makes concurrency detectable at all. Hence a state file
 # that is READ BEFORE IT IS WRITTEN; a write-only log would detect nothing.
 #
-# The VAULT is resolved from $BRAIN_ROOT (this plugin's neutral contract var),
+# The VAULT is the cwd project's binding, else $BRAIN_ROOT (lib/vault.sh),
 # falling back to $CLAUDE_PROJECT_DIR then the current dir — identical to
 # vault-commit.sh. The script lives in the plugin, NOT inside the vault, so it
 # cannot derive the vault from its own location.

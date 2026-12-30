@@ -12,7 +12,7 @@ In Codex, GitHub Copilot CLI, Grok Build, Grok Bot, or a project using a .brain/
 
 Turns raw harvested session digests into atomic **draft** wiki notes. This is the distill half of the harvest pipeline; the mechanical copy half is `${CLAUDE_PLUGIN_ROOT}/bin/harvest-chats.mjs`. Per POC §8 governance, **auto-ingested knowledge is never written straight into trusted `wiki/` areas** — it lands as drafts in `wiki/_drafts/` and is promoted only by review.
 
-Resolve the vault root as `$BRAIN_ROOT` (else the current project dir / cwd).
+**Resolve the vault root first (INNOV-516):** run `node "${CLAUDE_PLUGIN_ROOT}/bin/brain.mjs" status --project .` from the project directory and take the `path` it prints, **not `$BRAIN_ROOT`**. A project's own binding beats a machine-wide `BRAIN_ROOT`; when the two disagree the command says `VAULT: binding ... overrides BRAIN_ROOT=...` on stderr, and you relay that line. `No vault binding` means the current project dir is the vault, provided it holds a `wiki/`. On any other `error`, stop and relay it: never fall back to `$BRAIN_ROOT`. `<vault>` below is that path. **Prefix every bundled script call with `BRAIN_ROOT=<vault>`**, because from any other directory, the vault root included, a machine-wide `BRAIN_ROOT` can still name a different vault.
 
 ## Pipeline position
 
@@ -28,7 +28,7 @@ bin/harvest-chats.mjs   →  chats/<repo>/*.md (status: raw)
 
 0. **Open a session record — first, before any file work.** On the vault's protected/default branch `--start` **creates the working branch**, so it must run before anything is written: this skill writes draft notes and flips digest frontmatter, and a branch change made later would invalidate everything that preceded it. It also publishes the fact that this session is live, so a concurrent brain command can see you.
    ```bash
-   bash "${CLAUDE_PLUGIN_ROOT}/bin/session.sh" --start wiki-ingest   # from the vault root, or with BRAIN_ROOT=<vault> set
+   bash "${CLAUDE_PLUGIN_ROOT}/bin/session.sh" --start wiki-ingest   # with BRAIN_ROOT=<vault> set
    ```
    - **Exit `0`, first line `SESSION: OK` →** recorded, and you are on a working branch. Go on to step 1.
    - **Exit `0`, first line `SESSION: WARN` →** proceed, but **another session is live against this vault.** Relay the script's `SESSION: WARN` line to the user **verbatim** — it names the other session's branch and pid; do not paraphrase or re-derive it.
@@ -55,7 +55,7 @@ bin/harvest-chats.mjs   →  chats/<repo>/*.md (status: raw)
    ```
    **`digest:` vs `source:`.** The transcript goes in `digest:`. `chats/` is git-ignored, so it resolves only on the machine that ran the harvest, and a digest is a lossy summary rather than the fact itself. Never point `source:` at a `chats/` path. Write `source:` only when the digest names the tracked repo file or commit the fact is about. A PR or URL cannot be verified on this machine, so leave it for `/brain:promote` to supply. Then check that draft by itself:
    ```bash
-   node "${CLAUDE_PLUGIN_ROOT}/bin/check-anchors.mjs" wiki/_drafts/<new-draft>.md   # from the vault root, or with BRAIN_ROOT=<vault> set
+   node "${CLAUDE_PLUGIN_ROOT}/bin/check-anchors.mjs" wiki/_drafts/<new-draft>.md   # with BRAIN_ROOT=<vault> set
    ```
    Keep the `source:` only on exit `0` (`ANCHORS: OK`). On any other result (broken, git-ignored, off-machine or otherwise unverifiable), delete the `source:` line; do not guess another path. The one exception is a `BROKEN` line that names a malformed `confidence:` / `status:`: fix that value and re-run, then judge the anchor on the re-run's result. A draft with no `source:` is the expected result. Across `wiki/_drafts/` that makes exit `2` normal, not a failure to fix; `/brain:promote` asks for the anchor.
 
@@ -67,7 +67,7 @@ bin/harvest-chats.mjs   →  chats/<repo>/*.md (status: raw)
 
 6. **Close the session record** so it doesn't linger into the next command:
    ```bash
-   bash "${CLAUDE_PLUGIN_ROOT}/bin/session.sh" --end   # from the vault root, or with BRAIN_ROOT=<vault> set
+   bash "${CLAUDE_PLUGIN_ROOT}/bin/session.sh" --end   # with BRAIN_ROOT=<vault> set
    ```
    Run it on the "nothing to ingest" path too. A stale record only costs a spurious `SESSION: WARN` next time, but tidiness is cheap.
 

@@ -8,7 +8,7 @@
 // in logs/verify-findings.json — staging data, on the .saveinclude path (logs/),
 // so /brain:save commits it; verify's own PR commit never carries it.
 //
-// Usage (vault = --vault, else $BRAIN_ROOT, else $CLAUDE_PROJECT_DIR, else cwd):
+// Usage (vault = --vault, else the project binding, else $BRAIN_ROOT, else $CLAUDE_PROJECT_DIR, else cwd):
 //   node verify-findings.mjs queue  <scan.json> [--max N] [--ttl-days D] [--path P]...
 //   node verify-findings.mjs record <scan.json> <verdicts.jsonl> [--pr N]
 //

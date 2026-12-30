@@ -24,7 +24,7 @@
 # something you can promise across a dozen tool calls, and the file is already
 # gone by the time you notice. Hence a script, not a rule.
 #
-# The VAULT is resolved from $BRAIN_ROOT (this plugin's neutral contract var),
+# The VAULT is the cwd project's binding, else $BRAIN_ROOT (lib/vault.sh),
 # falling back to $CLAUDE_PROJECT_DIR then the current dir — the script lives in
 # the plugin, NOT inside the vault, so it cannot derive the vault from its own
 # location.

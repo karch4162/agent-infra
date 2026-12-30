@@ -152,7 +152,7 @@ claude plugin install   brain@agent-infra   # then /reload-plugins (or restart)
 | Decision | Choice | Why |
 |---|---|---|
 | Plugin name | **`brain`** (neutral, not -branded) | serves the personal pilot *and* `-brain` from one install (§16.2) |
-| Vault location contract | env var **`BRAIN_ROOT`** (→ `$CLAUDE_PROJECT_DIR` → cwd) | neutral name the consumer reads (§16.1); scripts live outside the vault now, so they can't self-locate it |
+| Vault location contract | the project's binding, then env var **`BRAIN_ROOT`** (→ `$CLAUDE_PROJECT_DIR` → cwd) | neutral name the consumer reads (§16.1); scripts live outside the vault now, so they can't self-locate it |
 | graphify | **delegated** (`uv tool install graphifyy`), not vendored | one-installer rule (§16.1) |
 | Always-on query rule | shipped as `templates/CLAUDE.brain.md`, written into the vault `CLAUDE.md` by `/brain:init` | plugins can't ship an always-on `CLAUDE.md`; matches the pilot + the §17.2 diff target |
 | grep-before-grep hook | shipped in the plugin (`hooks/hooks.json`) | replaces the pilot's **global** `~/.claude/settings.json` hook — `/brain:init` no longer edits global config |

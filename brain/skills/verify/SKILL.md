@@ -12,7 +12,7 @@ In Codex, GitHub Copilot CLI, Grok Build, Grok Bot, or a project using a .brain/
 
 Companion to `/brain:freshness` and `/brain:tidy`. Freshness produces the queue; tidy applies its **mechanical** tier; verify works the **judgment** tier that tidy leaves alone: stale `last_verified`, low `confidence`, and dead `[[wikilinks]]`. One subagent checks each finding against code, and the whole batch ships as **one PR**. The human reviews the PR, not each note. The only part they must read is the **could-not-tell** list.
 
-Resolve the vault root as `$BRAIN_ROOT` (else the current project dir / cwd).
+**Resolve the vault root first (INNOV-516):** run `node "${CLAUDE_PLUGIN_ROOT}/bin/brain.mjs" status --project .` from the project directory and take the `path` it prints, **not `$BRAIN_ROOT`**. A project's own binding beats a machine-wide `BRAIN_ROOT`; when the two disagree the command says `VAULT: binding ... overrides BRAIN_ROOT=...` on stderr, and you relay that line. `No vault binding` means the current project dir is the vault, provided it holds a `wiki/`. On any other `error`, stop and relay it: never fall back to `$BRAIN_ROOT`. `<vault>` below is that path. **Prefix every bundled script call with `BRAIN_ROOT=<vault>`**, because from any other directory, the vault root included, a machine-wide `BRAIN_ROOT` can still name a different vault.
 
 **Hard limits. Never cross these, whatever a subagent concludes:**
 - **Never rewrite a fact.** A claim the code contradicts gets a `status:` and a one-line reason. Its body is not edited. If the body should change, that is a draft for `/brain:promote`, not an edit here. A `line-drift` or `side-claim` could-not-tell is `/brain:revise`'s input: it turns the recorded evidence into body edits a person approves.
@@ -30,7 +30,7 @@ Arguments: `--max N` caps the findings worked this run (default **25**), so a fi
 On the vault's protected/default branch, `--start` **creates the working branch**, so it must run before anything is read or written. It also publishes that this session is live, so it cannot collide with a concurrent `/brain:save`.
 
 ```bash
-bash "${CLAUDE_PLUGIN_ROOT}/bin/session.sh" --start verify   # from the vault root, or with BRAIN_ROOT=<vault> set
+bash "${CLAUDE_PLUGIN_ROOT}/bin/session.sh" --start verify   # with BRAIN_ROOT=<vault> set
 ```
 
 - **Exit `0`, first line `SESSION: OK` →** recorded, and you are on a working branch. Keep the second line (`pin: <branch>:<sha>`); step 6 checks it. Go on to step 1.
@@ -51,7 +51,7 @@ Keep only the three judgment kinds, as a queue. `verify-findings.mjs queue` is t
 ```bash
 MAX=25   # the --max argument, when given
 PATHS=()  # one `--path <P>` pair per --path argument, when given
-node "${CLAUDE_PLUGIN_ROOT}/bin/verify-findings.mjs" queue "$F" --max "$MAX" "${PATHS[@]}"   # from the vault root, or with BRAIN_ROOT=<vault> set
+node "${CLAUDE_PLUGIN_ROOT}/bin/verify-findings.mjs" queue "$F" --max "$MAX" "${PATHS[@]}"   # with BRAIN_ROOT=<vault> set
 ```
 
 `--path` narrows the **work** items only (`wiki/kds` and `wiki/kds/` both mean that folder; a `.md` path means that one note); carried items are listed unfiltered. **Never filter the scan itself** (`$F`) to an area, here or at step 5: `record` drops every stored verdict whose item is missing from the scan it is given, so a trimmed scan silently deletes the verdicts for every other area. `record` always takes the full, unfiltered scan (INNOV-484).
@@ -110,8 +110,8 @@ Preserve each file's line endings (vault notes are often CRLF) and any trailing 
 Trusted notes are outside `.saveinclude`, so commit them through `vault-commit.sh --pr-paths`, naming each edited note. It refuses a moved pin, the protected branch, a branch with an open PR, and an index that already holds staged paths, all before staging anything. Run it **in the vault**, and stop on `VAULT-COMMIT: REFUSED`:
 
 ```bash
-cd "${BRAIN_ROOT:-$PWD}" || exit 1                  # git/gh below act on the vault
-bash "${CLAUDE_PLUGIN_ROOT}/bin/vault-commit.sh" -m "verify: <V> verified, <C> status set, <L> links fixed (<date>)"   --pin "<branch>:<sha>" --pr-paths <each edited note> &&   # --pin: step 0's pin: line, verbatim
+cd "<vault>" || exit 1                  # git/gh below act on the vault
+BRAIN_ROOT="<vault>" bash "${CLAUDE_PLUGIN_ROOT}/bin/vault-commit.sh" -m "verify: <V> verified, <C> status set, <L> links fixed (<date>)"   --pin "<branch>:<sha>" --pr-paths <each edited note> &&   # --pin: step 0's pin: line, verbatim
 git push -u origin HEAD && gh pr create --title "brain:verify <date>" --body-file <body.md>
 ```
 
@@ -141,7 +141,7 @@ It refuses the whole batch (nothing written) on a bad verdict, kind or subtype, 
 ### 7. Close the session record
 
 ```bash
-bash "${CLAUDE_PLUGIN_ROOT}/bin/session.sh" --end   # from the vault root, or with BRAIN_ROOT=<vault> set
+bash "${CLAUDE_PLUGIN_ROOT}/bin/session.sh" --end   # with BRAIN_ROOT=<vault> set
 ```
 
 Run it once the PR is open, or on any early exit (empty queue, no approval, a refused commit).

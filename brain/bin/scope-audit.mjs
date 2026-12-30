@@ -55,7 +55,7 @@
 // would have flagged an entire repo's source as out of scope. The mechanically
 // enforced set below is the authority; see `--print-denylist`.
 //
-// The VAULT is resolved from $BRAIN_ROOT (→ $CLAUDE_PROJECT_DIR → cwd), exactly
+// The VAULT is the cwd project's binding → $BRAIN_ROOT (→ $CLAUDE_PROJECT_DIR → cwd), exactly
 // as build-community-notes.mjs and label-communities.mjs do; this script lives in
 // the plugin, not in a vault, so it cannot derive one from its own location.
 //

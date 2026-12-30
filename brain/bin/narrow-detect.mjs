@@ -33,7 +33,7 @@
 // missing or failing, or a list that matches nothing in the detect file) leaves
 // the detect file untouched and says SKIPPED with the reason.
 //
-// The VAULT is resolved from $BRAIN_ROOT (this plugin's neutral contract var),
+// The VAULT is the cwd project's binding, else $BRAIN_ROOT (lib/vault.mjs),
 // falling back to $CLAUDE_PROJECT_DIR then the current dir — the script lives in
 // the plugin, NOT inside the vault, so it cannot derive the vault from its own
 // location.

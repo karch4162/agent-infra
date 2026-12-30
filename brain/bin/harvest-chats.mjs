@@ -8,7 +8,7 @@
 // thinking stripped), and writes it under <vault>/chats/<repo>/. Incremental via a
 // manifest so re-runs only process changed sessions.
 //
-// The VAULT is resolved from $BRAIN_ROOT (→ $CLAUDE_PROJECT_DIR → cwd) or --vault.
+// The VAULT is the cwd project's binding → $BRAIN_ROOT (→ $CLAUDE_PROJECT_DIR → cwd) or --vault.
 // Covered repos are auto-derived from the vault's graphify/<repo>/ mirror folders
 // (no hardcoded repo list), resolved to checkouts through the vault's repos.json (by git
 // remote, so sub-path mirrors map to their shared checkout root). $REPOS_DIR/<mirror>

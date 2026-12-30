@@ -12,7 +12,7 @@ In Codex, GitHub Copilot CLI, Grok Build, Grok Bot, or a project using a .brain/
 
 Companion to `/brain:wiki-ingest` (which creates drafts) and `/brain:freshness` (which flags rot). Ingest fills `wiki/_drafts/`; promote is the review gate that empties it. It automates the mechanical toil of the README's "Promoting a draft → trusted" flow while **keeping the human as the gate**: nothing moves without a per-draft decision, and trusted-note changes ship as a PR — the PR *is* the promotion.
 
-Resolve the vault root as `$BRAIN_ROOT` (else the current project dir / cwd).
+**Resolve the vault root first (INNOV-516):** run `node "${CLAUDE_PLUGIN_ROOT}/bin/brain.mjs" status --project .` from the project directory and take the `path` it prints, **not `$BRAIN_ROOT`**. A project's own binding beats a machine-wide `BRAIN_ROOT`; when the two disagree the command says `VAULT: binding ... overrides BRAIN_ROOT=...` on stderr, and you relay that line. `No vault binding` means the current project dir is the vault, provided it holds a `wiki/`. On any other `error`, stop and relay it: never fall back to `$BRAIN_ROOT`. `<vault>` below is that path. **Prefix every bundled script call with `BRAIN_ROOT=<vault>`**, because from any other directory, the vault root included, a machine-wide `BRAIN_ROOT` can still name a different vault.
 
 **Hard limits:**
 - Never move a draft to trusted `wiki/` without an explicit keep decision from the user.
@@ -28,7 +28,7 @@ Resolve the vault root as `$BRAIN_ROOT` (else the current project dir / cwd).
 On the vault's protected/default branch `--start` **creates the working branch**, so it must run before anything is read or written: step 5 branches, moves files and opens a PR, and a branch change made later would invalidate every triage decision that preceded it. It also publishes the fact that this session is live, so a concurrent brain command can see you.
 
 ```bash
-bash "${CLAUDE_PLUGIN_ROOT}/bin/session.sh" --start promote   # from the vault root, or with BRAIN_ROOT=<vault> set
+bash "${CLAUDE_PLUGIN_ROOT}/bin/session.sh" --start promote   # with BRAIN_ROOT=<vault> set
 ```
 
 - **Exit `0`, first line `SESSION: OK` →** recorded, and you are on a working branch. Keep the second line (`pin: <branch>:<sha>`); step 5 commits with it. Go on to step 1.
@@ -76,7 +76,7 @@ Ensure each keeper has:
 **Then run the anchor gate — don't reason about it, run it.** The trusted tier's only claim to trust is the anchor, so it is checked mechanically, with the *same* resolver `/brain:freshness` uses (`repos.json` identity keyed on the git remote, sub-path repos, pinned revisions via git — not path-guessing under `REPOS_DIR`):
 
 ```bash
-node "${CLAUDE_PLUGIN_ROOT}/bin/check-anchors.mjs" wiki/_drafts/<keeper>.md [...]   # from the vault root, or with BRAIN_ROOT=<vault> set
+node "${CLAUDE_PLUGIN_ROOT}/bin/check-anchors.mjs" wiki/_drafts/<keeper>.md [...]   # with BRAIN_ROOT=<vault> set
 ```
 No arguments checks every note in `wiki/_drafts/`. Pass the keepers explicitly when only some drafts are being promoted.
 
@@ -106,7 +106,7 @@ No arguments checks every note in `wiki/_drafts/`. Pass the keepers explicitly w
 2. Commit the moves, index lines, and merge edits. Dropped drafts are deleted in the same branch. Trusted notes are outside `.saveinclude`, so commit through `vault-commit.sh --pr-paths`, naming every path the batch touched, deleted drafts included: `bash "${CLAUDE_PLUGIN_ROOT}/bin/vault-commit.sh" -m "promote: <date>" --pin "<step 0's pin>" --pr-paths <each path>`. On `VAULT-COMMIT: REFUSED`, stop and relay its first line. Never commit with raw `git`, and never pass `--force-commit`.
    - **Refused for `brain.json`'s governance policy (INNOV-297)** → the commit names each note and why. *A tag in `restrictedTags` filed into an area that is not `restricted`*: move that note back to `wiki/_drafts/` (drafts have no area), or file it into an area the vault declares `restricted`. To declare a new restricted area, commit the `brain.json` edit **on its own first** (`vault-commit.sh --pr-paths brain.json`), then re-run the batch: the gate judges a commit by the stricter of its parent's and its own `brain.json`, so one commit cannot both declare an area and fill it. *A `deniedPatterns` match*: that content does not belong in this vault; edit it out. Never move the tag or pattern out of the way to get the commit through: that is the vault owner's policy, changed through its own reviewed PR. A tier is a write gate, not a read control: every collaborator still reads every area.
 3. Open a PR per the vault's convention. PR body: table of promoted notes (draft → target), merges, drops with reasons, and any still-pending drafts with what blocks them.
-4. **Close the session record** — `bash "${CLAUDE_PLUGIN_ROOT}/bin/session.sh" --end` (from the vault root, or with `BRAIN_ROOT=<vault>` set). Run it on early exits too (empty queue, no decisions, a step 1b blocker). A lingering record only costs a spurious `SESSION: WARN` next time, but tidiness is cheap.
+4. **Close the session record** — `bash "${CLAUDE_PLUGIN_ROOT}/bin/session.sh" --end` (with `BRAIN_ROOT=<vault>` set). Run it on early exits too (empty queue, no decisions, a step 1b blocker). A lingering record only costs a spurious `SESSION: WARN` next time, but tidiness is cheap.
 5. Report the same summary to the user, plus the new `_drafts/` count (goal: zero or a short, young queue) and step 3's `ANCHORS:` verdict line with its counts — including how many promoted notes went out with an anchor that could not be verified here, and on whose say-so.
 
 ## Notes

@@ -12,7 +12,7 @@ In Codex, GitHub Copilot CLI, Grok Build, Grok Bot, or a project using a .brain/
 
 Fixes the two freshness findings **"Graph mirrors never labeled (no community report)"** and **"all-generic community labels"** without touching any repo checkout. A mirror's `graph.json` carries every node's `community` id, member labels, and `source_file` — naming a cluster is a pure function of that data. The mirror is self-sufficient.
 
-Resolve the vault root as `$BRAIN_ROOT` (else the current project dir / cwd).
+**Resolve the vault root first (INNOV-516):** run `node "${CLAUDE_PLUGIN_ROOT}/bin/brain.mjs" status --project .` from the project directory and take the `path` it prints, **not `$BRAIN_ROOT`**. A project's own binding beats a machine-wide `BRAIN_ROOT`; when the two disagree the command says `VAULT: binding ... overrides BRAIN_ROOT=...` on stderr, and you relay that line. `No vault binding` means the current project dir is the vault, provided it holds a `wiki/`. On any other `error`, stop and relay it: never fall back to `$BRAIN_ROOT`. `<vault>` below is that path. **Prefix every bundled script call with `BRAIN_ROOT=<vault>`**, because from any other directory, the vault root included, a machine-wide `BRAIN_ROOT` can still name a different vault.
 
 **The wiki concept graph is a target too (INNOV-412).** Pass `graphify-out` where a step says `<repo>` to name the vault's own concept graph: it reads `graphify-out/graph.json`, rewrites `graphify-out/GRAPH_REPORT.md` and `graphify-out/.community-labels.json` in place, and its stubs regenerate with `build-community-notes.mjs graphify-out`. A bare `--digest` includes it once it has a report. Its derived names are note slugs (`sm-pool-team-id-is-not-a-team-id`): save 5c mints one when a new cluster gets no graphify Step 5 name, and the digest offers every one for naming, with or without a `derived` record. Clusters graphify omitted from the report as thin stay omitted, as save 5c's reconcile leaves them. `--apply graphify-out` refuses when there is no `GRAPH_REPORT.md` yet: build the concept graph first (`/brain:save` step 5c).
 
@@ -29,13 +29,13 @@ Resolve the vault root as `$BRAIN_ROOT` (else the current project dir / cwd).
 
 0. **Open a session record — first, before any file work.** On the vault's protected/default branch `--start` **creates the working branch**, so it must run before anything is written: a branch change made later would invalidate every read and every write that preceded it. It also publishes the fact that this session is live, so a concurrent brain command can see you.
    ```bash
-   bash "${CLAUDE_PLUGIN_ROOT}/bin/session.sh" --start label   # from the vault root, or with BRAIN_ROOT=<vault> set
+   bash "${CLAUDE_PLUGIN_ROOT}/bin/session.sh" --start label   # with BRAIN_ROOT=<vault> set
    ```
    - **Exit `0`, first line `SESSION: OK` →** recorded, and you are on a working branch. Go on to step 1.
    - **Exit `0`, first line `SESSION: WARN` →** proceed, but **another session is live against this vault.** Relay the script's `SESSION: WARN` line to the user **verbatim** — it names the other session's branch and pid; do not paraphrase or re-derive it.
    - **Exit `1`, first line `SESSION: REFUSED` →** **stop here and change nothing.** Relay the script's `SESSION: REFUSED` line to the user **verbatim** — it names the reason and the remedy — and **do not work around it with a raw `git checkout` / `git switch`.** The branch state it refused on is exactly what the guard is protecting.
 
-1. **Get the work order** (from the vault root, or with `BRAIN_ROOT=<vault>` set):
+1. **Get the work order** (with `BRAIN_ROOT=<vault>` set):
    ```bash
    node "${CLAUDE_PLUGIN_ROOT}/bin/label-communities.mjs" --digest [repo ...]
    ```
@@ -67,7 +67,7 @@ Resolve the vault root as `$BRAIN_ROOT` (else the current project dir / cwd).
 
 7. **Close the session record** so it doesn't linger into the next command:
    ```bash
-   bash "${CLAUDE_PLUGIN_ROOT}/bin/session.sh" --end   # from the vault root, or with BRAIN_ROOT=<vault> set
+   bash "${CLAUDE_PLUGIN_ROOT}/bin/session.sh" --end   # with BRAIN_ROOT=<vault> set
    ```
    A stale record only costs a spurious `SESSION: WARN` next time, but tidiness is cheap — run it on the "already labeled, nothing to do" path too.
 

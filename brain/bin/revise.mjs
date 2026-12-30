@@ -7,7 +7,7 @@
 // the evidence (logs/verify-findings.json). This turns it into body edits a person
 // approves, applies only those, and bumps last_verified once a re-check holds.
 //
-// Usage (vault = --vault, else $BRAIN_ROOT, else $CLAUDE_PROJECT_DIR, else cwd):
+// Usage (vault = --vault, else the project binding, else $BRAIN_ROOT, else $CLAUDE_PROJECT_DIR, else cwd):
 //   node revise.mjs queue [--note wiki/x.md]
 //   node revise.mjs apply <edits.jsonl> [--dry-run]
 //   node revise.mjs bump <wiki/x.md> [...]

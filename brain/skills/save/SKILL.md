@@ -12,13 +12,13 @@ In Codex, GitHub Copilot CLI, Grok Build, Grok Bot, or a project using a .brain/
 
 Run at the **end** of a working session in a brain vault. This is the write half of the session-continuity loop; [[resume]] reads back what this writes.
 
-Resolve the vault root as `$BRAIN_ROOT` (else the current project dir / cwd). All paths below are relative to it. Bundled scripts live at `${CLAUDE_PLUGIN_ROOT}/bin/`.
+**Resolve the vault root first (INNOV-516):** run `node "${CLAUDE_PLUGIN_ROOT}/bin/brain.mjs" status --project .` from the project directory and take the `path` it prints, **not `$BRAIN_ROOT`**. A project's own binding beats a machine-wide `BRAIN_ROOT`; when the two disagree the command says `VAULT: binding ... overrides BRAIN_ROOT=...` on stderr, and you relay that line. `No vault binding` means the current project dir is the vault, provided it holds a `wiki/`. On any other `error`, stop and relay it: never fall back to `$BRAIN_ROOT`. `<vault>` below is that path. **Prefix every bundled script call with `BRAIN_ROOT=<vault>`**, because from any other directory, the vault root included, a machine-wide `BRAIN_ROOT` can still name a different vault. All paths below are relative to it. Bundled scripts live at `${CLAUDE_PLUGIN_ROOT}/bin/`.
 
 ## What to do when invoked
 
 0a. **Open a session record — this runs before anything else, including step 0b.** On the vault's protected/default branch `--start` **creates the working branch**, so it has to run before a single file is written or reasoned about: step 0b tells you whether *this* branch is current, and that reasoning is worthless if you are about to be moved onto a different branch. It also publishes the fact that this session is live, so a concurrent brain command can see you.
    ```bash
-   bash "${CLAUDE_PLUGIN_ROOT}/bin/session.sh" --start save   # from the vault root, or with BRAIN_ROOT=<vault> set
+   bash "${CLAUDE_PLUGIN_ROOT}/bin/session.sh" --start save   # with BRAIN_ROOT=<vault> set
    ```
    - **Exit `0`, first line `SESSION: OK` →** the session is recorded and you are on a working branch. A second line, `  pin: <branch>:<sha>`, is printed — **step 6 passes the recorded pin back (via `--print-pin`, since step 0b may legitimately update it).** Go on to step 0b.
    - **Exit `0`, first line `SESSION: WARN` →** proceed, but **another session is live against this vault.** Relay the script's `SESSION: WARN` line to the user **verbatim** — it names the other session's branch and pid; do not paraphrase or re-derive it — and carry it into the output block. The `pin:` line is printed the same way; step 6 will refuse if that other session moves HEAD underneath you, which is the point.
@@ -26,7 +26,7 @@ Resolve the vault root as `$BRAIN_ROOT` (else the current project dir / cwd). Al
 
 0b. **Check branch freshness before touching `wiki/hot.md`.** Step 3 **rewrites** hot.md, so a stale base silently reverts whatever anyone else landed on it. Don't reason about this — run the guard, which brings the branch up to date on its own when that's safe:
    ```bash
-   bash "${CLAUDE_PLUGIN_ROOT}/bin/check-freshness.sh"   # from the vault root, or with BRAIN_ROOT=<vault> set
+   bash "${CLAUDE_PLUGIN_ROOT}/bin/check-freshness.sh"   # with BRAIN_ROOT=<vault> set
    ```
    - **Exit `0` (`FRESHNESS: OK`) →** the base is current (fast-forwarded, merged, or already up to date). If the guard fast-forwarded or merged, it also **updated this session's recorded pin** to the new HEAD (the move was this session's own doing, so the pin follows it) — which is why step 6 fetches the pin with `--print-pin` rather than reusing step 0a's literal line. Do the whole save, step 3 included.
    - **Exit `1` (`FRESHNESS: BLOCKED`) →** skip **step 3 only**. Relay the script's `FRESHNESS: BLOCKED` line to the user **verbatim** — it names the branch, the counts and the remedy; do not paraphrase or re-derive it — and report the skipped hot.md refresh in the output block.
@@ -78,7 +78,7 @@ Resolve the vault root as `$BRAIN_ROOT` (else the current project dir / cwd). Al
    - **Hard budget: after your edit, the whole file must be ≤ 500 words.** If it's over, keep cutting — oldest/stalest bullets first — until it isn't. Roughly: if a bullet wouldn't change what the next session does, it goes. **The trim is yours to make:** stalest bullets first, `check-hot-budget.sh` is the only judge, and you never ask the user or anyone else which bullets to cut or to review the cuts (the dirty-file ask above is a different question and stays). Being near 500 words is fine — the budget is a ceiling, not a target.
    - **The budget is enforced by a script, not by your judgement.** Don't eyeball it and don't hand-count — after the rewrite, run the guard:
      ```bash
-     bash "${CLAUDE_PLUGIN_ROOT}/bin/check-hot-budget.sh"   # from the vault root, or with BRAIN_ROOT=<vault> set
+     bash "${CLAUDE_PLUGIN_ROOT}/bin/check-hot-budget.sh"   # with BRAIN_ROOT=<vault> set
      ```
      - **Exit `0` (`HOT-BUDGET: OK`) →** the file is within budget; go on to step 4. The line reports the actual count, so quote it in the output block.
      - **Exit `1` (`HOT-BUDGET: OVER`) →** **stop here.** Cut the stalest bullets — **through `write-hot.sh --write` again**, not by editing the file; the guard re-pins itself after every successful write, so a trim needs no new `--pin` — and re-run the budget script. Repeat until it exits `0`. **Do not proceed to step 4 while it exits `1`**, and do not "fix" it by editing once and assuming — the script's word is the only word. If you end up unable to get under, relay the script's `HOT-BUDGET: OVER` line to the user **verbatim** — it names the count, the budget and the overage; do not paraphrase or re-derive it.
@@ -102,11 +102,11 @@ Resolve the vault root as `$BRAIN_ROOT` (else the current project dir / cwd). Al
    - **Place the carve-out FIRST — the build is not reproducible without it (INNOV-267).** `graphify` scans a single positional root, so any scope wider than one directory is really "scan the root, carve back with `.graphifyignore`". That carve-out lives **vault-side and in version control** at `graphify/<repo>/.graphifyignore`, and must be copied into the repo checkout **before** the build reads it. Skip this and the build silently uses whatever stray `.graphifyignore` that machine happens to have — which is exactly how two people onboarding the same repo produced different graphs and the vault could not tell.
      ```bash
      # seed the vault-side carve-out from the per-stack template on first use (never overwrite an existing one)
-     mkdir -p "$BRAIN_ROOT/graphify/<repo>"
-     [ -f "$BRAIN_ROOT/graphify/<repo>/.graphifyignore" ] || \
-       cp "${CLAUDE_PLUGIN_ROOT}/templates/repo-graphifyignore/<stack>" "$BRAIN_ROOT/graphify/<repo>/.graphifyignore"
+     mkdir -p "<vault>/graphify/<repo>"
+     [ -f "<vault>/graphify/<repo>/.graphifyignore" ] || \
+       cp "${CLAUDE_PLUGIN_ROOT}/templates/repo-graphifyignore/<stack>" "<vault>/graphify/<repo>/.graphifyignore"
      # copy it into the checkout the build is about to read
-     cp "$BRAIN_ROOT/graphify/<repo>/.graphifyignore" "$REPOS_DIR/<repo>/.graphifyignore"
+     cp "<vault>/graphify/<repo>/.graphifyignore" "$REPOS_DIR/<repo>/.graphifyignore"
      ```
      `<stack>` is one of `templates/repo-graphifyignore/` (`nextjs`, `react`, `node-ts`, `flutter`, `python`, `dotnet`, `go`, `unity`, `android`) — match the repo's Stack column in the vault `CLAUDE.md` table. The templates are **pure denylists**; never add a `!negation` line. If the carve-out is edited, it is edited **vault-side** and committed there — the copy in the checkout is a disposable build input, not the source of truth.
    - **Build at the recorded scope, code-only (AST), never prompt for scope.** Read the repo's scope from the vault `CLAUDE.md` "Repos this brain covers" table (e.g. `lib/`) and build over exactly those source roots. Do a **full build on the first run** (no `graphify-out/graph.json` in the repo yet) and an **incremental `--update`** every time after:
@@ -121,7 +121,7 @@ Resolve the vault root as `$BRAIN_ROOT` (else the current project dir / cwd). Al
      ```bash
      bash "${CLAUDE_PLUGIN_ROOT}/bin/sync-graph.sh" --no-commit   # copies each repo's graphify-out → graphify/<repo>/ (creates the mirror on first sync)
      ```
-   (Run from the vault root, or with `BRAIN_ROOT=<vault>` set. Sync is a no-op for unchanged repos and writes its own `log.md` line.) Skip if no covered repo's source changed **and** every covered repo already has a graph.
+   (Run with `BRAIN_ROOT=<vault>` set. Sync is a no-op for unchanged repos and writes its own `log.md` line.) Skip if no covered repo's source changed **and** every covered repo already has a graph.
    - **`--no-commit` is required here, not optional.** A sync that commits advances the vault's HEAD past this session's recorded pin, and step 6 — which passes that pin — then refuses *every* save where a covered repo's source changed. `graphify/` is on the `.saveinclude` allowlist, so step 6's single `vault-commit.sh` carries the mirrors along with the log and `hot.md`: one commit per save, pin valid end to end. (Standalone `bin/sync-graph.sh` runs, outside a save, still commit for themselves — that's what the flag is switching off.)
    - **The sync gates on a scope audit (INNOV-267/268) and can refuse.** `sync-graph.sh` runs `bin/scope-audit.mjs` on each mirror *before* copying, in both directions — nodes built from files the standard says are OUT, and source-bearing top-level dirs with **zero** nodes. A finding refuses **that mirror only** (nothing copied, the vault keeps the mirror it had), other mirrors still sync, and the run exits 1. **Do not work around a refusal** — it means the graph is wrong, and the second direction in particular means *code is missing from the graph*, which every downstream query will report as a confident empty answer. Fix the carve-out (vault-side) or the scope row, rebuild, re-run. A `SKIPPED` verdict is **not** an OK: it means the audit could not check, and the mirror published unaudited.
    - **The sync also gates on where the graph was built (INNOV-353) and can refuse.** The `built_at_commit` in a graph must be an ancestor of `origin/<reference branch>` in the source checkout. The reference branch is the repo's `branch` in the vault's `repos.json` (one long-running branch per repo, e.g. `"branch": "development"`), else the checkout's detected default — and the message says which of the two it was. A graph built anywhere else — a feature branch, even one since squash-merged — is refused: **that mirror only**, nothing copied, other mirrors still sync, the run exits 1, and the rest of the save carries on. **Do not work around it and there is no opt-out**: check out the reference branch in that repo, pull, rebuild, re-run. Building from a feature branch is fine for the local hook; only publishing is refused. `PROVENANCE: SKIPPED` is **not** an OK: the check could not run (no `built_at_commit`, commit or branch not in the checkout, shallow clone) and the mirror published unverified — quote the reason. If the detected branch is the wrong one, the fix is a `branch` in `repos.json`, not a rebuild.
@@ -140,10 +140,10 @@ Resolve the vault root as `$BRAIN_ROOT` (else the current project dir / cwd). Al
      ```bash
      bash "${CLAUDE_PLUGIN_ROOT}/bin/changed-wiki-notes.sh"   # one vault-relative wiki/**/*.md path per line; silent + exit 0 when nothing changed
      ```
-     (Run from the vault root, or with `BRAIN_ROOT=<vault>` set. `--since <ref>` also covers notes committed since that ref; `--porcelain` prints a count first.) It never lists `wiki/log.md`, `wiki/hot.md` or `wiki/index.md`: **5c never extracts those three meta notes** (INNOV-408; the set lives in `bin/wiki-meta.mjs`). `log.md` is append-only, so it changed on every save and was re-extracted in full each time. **This output is the authoritative changed-note list. `manifest.json` over-reports badly — hundreds of notes flagged when ten actually changed — and must never be used to decide what to re-extract**, since 5c dispatches a subagent per changed note. **If the script prints nothing, step 5c's refresh may be skipped — but only when the staleness check below says `OK` or `SKIPPED`, and the skip report must carry that verdict.**
+     (Run with `BRAIN_ROOT=<vault>` set. `--since <ref>` also covers notes committed since that ref; `--porcelain` prints a count first.) It never lists `wiki/log.md`, `wiki/hot.md` or `wiki/index.md`: **5c never extracts those three meta notes** (INNOV-408; the set lives in `bin/wiki-meta.mjs`). `log.md` is append-only, so it changed on every save and was re-extracted in full each time. **This output is the authoritative changed-note list. `manifest.json` over-reports badly — hundreds of notes flagged when ten actually changed — and must never be used to decide what to re-extract**, since 5c dispatches a subagent per changed note. **If the script prints nothing, step 5c's refresh may be skipped — but only when the staleness check below says `OK` or `SKIPPED`, and the skip report must carry that verdict.**
    - **Then surface TOTAL graph staleness — before deciding to skip (INNOV-286).** The list above is this *session's* view only; staleness accumulates invisibly across sessions (recorded incident: 2 session-changed notes, concept graph **517 documents** behind, step reported green — same false-green class as INNOV-279). Run the check, don't reason about it:
      ```bash
-     bash "${CLAUDE_PLUGIN_ROOT}/bin/check-concept-graph.sh"   # from the vault root, or with BRAIN_ROOT=<vault> set
+     bash "${CLAUDE_PLUGIN_ROOT}/bin/check-concept-graph.sh"   # with BRAIN_ROOT=<vault> set
      ```
      - **Exit `0` (`CONCEPT-GRAPH: OK` or `CONCEPT-GRAPH: SKIPPED`) →** quote the line in the output block. `SKIPPED` means staleness could not be measured (no wiki graph yet / not a git repo / `graph.json` never committed) — carry the stated reason; do not upgrade it to a plain OK.
      - **Exit `1` (`CONCEPT-GRAPH: STALE - N document(s) behind, was M at last save`) →** relay the line to the user **verbatim** and **this step runs the refresh without asking** (INNOV-300), whether or not this session changed a note. Do not offer the refresh as optional. Since INNOV-303 the refresh extracts only the notes git says changed, so it costs what the backlog costs. Skipping it is what makes the backlog grow: on one team vault, routine skips left the graph 71 notes behind in ten days. **A decline is still possible, but only for a stated reason** (the user says no, or the session is out of budget). "Graph refresh is engineering work" is not a reason: any saver can run 5c. A decline records this exact line in the output block and the session log: `5c SKIPPED (<reason>) — CONCEPT-GRAPH: STALE - N document(s) behind, was M at last save`, with N and M copied from the script's line. Never report a plain skip or a green one.
@@ -164,7 +164,7 @@ Resolve the vault root as `$BRAIN_ROOT` (else the current project dir / cwd). Al
    - **Invoke the graphify skill on `wiki/`.** From the vault root, run the skill (`Skill` tool, `skill: "graphify"`) scoped to the `wiki/` folder — **incremental** if a wiki graph already exists, **full** on the first build:
      - **First, if a note was deleted since the graph was built, prune it from the committed graph (INNOV-504)** (after the copy-aside above, so a failure has something to restore):
        ```bash
-       node "${CLAUDE_PLUGIN_ROOT}/bin/prune-deleted-notes.mjs"   # from the vault root, or with BRAIN_ROOT=<vault> set
+       node "${CLAUDE_PLUGIN_ROOT}/bin/prune-deleted-notes.mjs"   # with BRAIN_ROOT=<vault> set
        ```
        It lists the deletions with `changed-wiki-notes.sh --deleted --since` the graph's last commit, and removes from `graphify-out/graph.json` every node whose `source_file` is one of those notes, with its edges and hyperedge memberships, and drops those notes from `graphify-out/manifest.json`. **Quote its line in the output block.**
        - **`PRUNE: OK - pruned N deleted note(s), M node(s); …` →** take the `--update` branch below, narrowed as usual. graphify's shrink guard (#479) now compares against the pruned baseline, so **no `--force`**, and the update extracts only the git-changed notes whatever this machine's semantic cache holds. If graphify's update check then says `Nothing to update` (only deletions, and no mtime skew), the run is not over: graph.json is pruned but the report and communities are not. Continue the update runbook's deletion-only branch (the empty extraction, the merge, Steps 4–9). **From here, every `5c SKIPPED` exit of this step (shrink guard included) runs that restore block first**, as the `PRUNE: FAILED` bullet does: a pruned graph left in the working tree is a half-applied refresh, and step 6 would commit it and move the baseline past notes nobody extracted. A save that died after the prune needs nothing special: the next save's prune finds the notes already gone and reports `0 node(s)`.
@@ -181,12 +181,12 @@ Resolve the vault root as `$BRAIN_ROOT` (else the current project dir / cwd). Al
      - If it does **not** exist (first-ever wiki build for this vault) → argument `wiki` (a full build; `--update` has no baseline to diff against and would no-op).
      - **On every full build, drop the meta notes before graphify extracts anything (INNOV-408).** **After** graphify's detect step writes `graphify-out/.graphify_detect.json` and **before** its Step 3A/3B0 read it, run:
        ```bash
-       node "${CLAUDE_PLUGIN_ROOT}/bin/narrow-detect.mjs" --full   # from the vault root, or with BRAIN_ROOT=<vault> set
+       node "${CLAUDE_PLUGIN_ROOT}/bin/narrow-detect.mjs" --full   # with BRAIN_ROOT=<vault> set
        ```
        It removes `log.md`, `hot.md` and `index.md` from `files` and nothing else (a full build has no git list to narrow to), so a full build and an `--update` extract the same notes. It prints `DETECT-NARROW: OK - full build, dropped N meta note(s), M file(s) left`. **Quote that line in the output block.**
      - **On the `--update` path, narrow graphify's changed set to git before it extracts anything (INNOV-303).** The argument above is a *folder*, so graphify re-derives "what changed" itself — from **mtimes**. A branch switch, a merge or a fresh clone rewrites mtimes corpus-wide without changing a byte, and the incremental then re-extracts everything: measured 2026-09-22, `detect_incremental` reported **630 of 632** notes changed where git reported **2**. At one subagent per note that is a full rebuild wearing an incremental's clothing. So, **after** graphify's detect step writes `graphify-out/.graphify_detect.json` and **before** its Step 3A/3B0 read it, run:
        ```bash
-       node "${CLAUDE_PLUGIN_ROOT}/bin/narrow-detect.mjs"   # from the vault root, or with BRAIN_ROOT=<vault> set
+       node "${CLAUDE_PLUGIN_ROOT}/bin/narrow-detect.mjs"   # with BRAIN_ROOT=<vault> set
        ```
        It rewrites only `files` (the subset driving AST + subagent dispatch) to the git list `changed-wiki-notes.sh` produces, leaves `all_files` and graphify's end-of-run manifest alone, and prints one line: `DETECT-NARROW: OK - narrowed N -> M file(s) …`, or `DETECT-NARROW: SKIPPED - <reason>` when the git list can't be trusted (not a repo, `graph.json` never committed, spellings disagree). On SKIPPED graphify's own list stands, minus the meta notes, which it drops on every path (a second line counts them). **Quote that line in the output block**; a narrowing nobody can see is how this defect went unnoticed for months.
 
@@ -210,7 +210,7 @@ Resolve the vault root as `$BRAIN_ROOT` (else the current project dir / cwd). Al
    - **Do NOT shell out to the bare `graphify wiki --update` CLI binary.** That entrypoint sends prose semantic extraction to an API-keyed backend (gemini/openai/…); in a keyless env it can't build the concept-graph layer — the exact gap this step exists to close. The distinction is the leading slash: the **`/graphify` skill** (host session) is keyless; the **`graphify` binary** is not, for prose.
    - **After the last graphify run of this step, carry the names across** (skip when `$PREV_DIR` holds no `GRAPH_REPORT.md`: a first build, nothing to carry):
      ```bash
-     PREV_DIR="${TMPDIR:-/tmp}/brain-5c-prev-$(basename "$PWD")"   # from the vault root, or with BRAIN_ROOT=<vault> set
+     PREV_DIR="${TMPDIR:-/tmp}/brain-5c-prev-$(basename "$PWD")"   # from the vault root, with BRAIN_ROOT=<vault> set
      node "${CLAUDE_PLUGIN_ROOT}/bin/label-communities.mjs" --reconcile graphify-out --existing "$PREV_DIR/GRAPH_REPORT.md"
      ```
      **Before this runs, every new cluster must already carry a graphify Step 5 name** (INNOV-412): do not skip the skill's Step 5 naming during a 5c rebuild, keyless or not. A cluster with no Step 5 name gets a derived name, which is just a note slug (`sm-pool-team-id-is-not-a-team-id`); on 2026-10-26 a skipped Step 5 left 18 of 39 wiki communities named that way. Derived names are the exception. When some do land, name them afterwards with `/brain:label graphify-out`.
@@ -242,7 +242,7 @@ Resolve the vault root as `$BRAIN_ROOT` (else the current project dir / cwd). Al
 
 6a. **Land the save: push, open and merge its PR (INNOV-389).** A save ends merged on the default branch with no human step. Run after step 6 has reported, before 6b:
    ```bash
-   bash "${CLAUDE_PLUGIN_ROOT}/bin/land-save.sh" --title "save: <date> — <slug>"   # from the vault root, or with BRAIN_ROOT=<vault> set
+   bash "${CLAUDE_PLUGIN_ROOT}/bin/land-save.sh" --title "save: <date> — <slug>"   # with BRAIN_ROOT=<vault> set
    ```
    It always exits `0` (landing never fails a save), and it never touches the checkout: not HEAD, not the index, not the working tree, and not your dirty trusted notes. Branch on its first line and quote it on the `Land:` line of the output block:
    - **`LAND: MERGED #N` →** pushed, PR opened, merged with a merge commit (not a squash, so this branch's tip is in the default branch and 6b reaps it). A `resolved:` line names any conflict it settled: `wiki/log.md` by union, and `graphify-out/` by keeping origin's whole build (it already landed; the next save's step 5c regenerates).
@@ -254,7 +254,7 @@ Resolve the vault root as `$BRAIN_ROOT` (else the current project dir / cwd). Al
 
 6b. **Leave the checkout on the default branch and reap the merged `brain/*` branches.** Step 6 commits onto a working branch, and step 6a lands it remotely without touching the checkout. So the checkout is still sitting on that branch, and the local branch still exists; left there, the **next** session starts on a stale branch by construction (measured on one vault: 29 local branches, 27 fully merged; the one that gave a session a 74-commits-behind briefing was one of the merged ones — INNOV-309, INNOV-301). Run this **after** step 6 has reported, and **before** step 7:
    ```bash
-   bash "${CLAUDE_PLUGIN_ROOT}/bin/reap-branches.sh"   # from the vault root, or with BRAIN_ROOT=<vault> set
+   bash "${CLAUDE_PLUGIN_ROOT}/bin/reap-branches.sh"   # with BRAIN_ROOT=<vault> set
    ```
    - **Exit `0` (`REAP: OK`) →** the checkout is on the default branch; the line says how many merged branches were deleted and names any it kept, one line each with its unmerged commits, distance behind the default branch, and whether its paths exist there. Quote it in the output block, and relay any `POSSIBLE LOST WORK` line **verbatim**: that branch holds work that reached the default branch by no other route.
    - **Exit `1` (`REAP: REFUSED`) →** **nothing was changed** — no branch switched, none deleted. Relay the script's `REAP: REFUSED` line **verbatim** (and, when it says the index sync did not land, its `git --literal-pathspecs … reset -q HEAD -- …` remedy line, for the user to run) and carry on; the save itself already succeeded. The cost of a refusal is branch litter, never lost work. **Do not work around it with raw git** — a forced checkout here is how uncommitted work disappears.
@@ -265,7 +265,7 @@ Resolve the vault root as `$BRAIN_ROOT` (else the current project dir / cwd). Al
 
 7. **Close the session record.** Once step 6 has reported (committed, nothing-to-commit, or refused), the save is over — clear the record so it doesn't linger and make the next command warn about a session that ended:
    ```bash
-   bash "${CLAUDE_PLUGIN_ROOT}/bin/session.sh" --end   # from the vault root, or with BRAIN_ROOT=<vault> set
+   bash "${CLAUDE_PLUGIN_ROOT}/bin/session.sh" --end   # with BRAIN_ROOT=<vault> set
    ```
    A lingering record only costs a spurious `SESSION: WARN` next time, so this is tidiness rather than a guard — but run it anyway, including on the paths where step 0b blocked or step 6 refused.
 

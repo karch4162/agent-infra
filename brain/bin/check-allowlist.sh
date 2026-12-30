@@ -21,7 +21,7 @@
 # implementations — drifting in the most useless direction possible: this
 # checker would go stale exactly when a newly-committed path made it matter.
 #
-# The VAULT is resolved from $BRAIN_ROOT (this plugin's neutral contract var),
+# The VAULT is the cwd project's binding, else $BRAIN_ROOT (lib/vault.sh),
 # falling back to $CLAUDE_PROJECT_DIR then the current dir — the script lives in
 # the plugin, NOT inside the vault, so it cannot derive the vault from its own
 # location.

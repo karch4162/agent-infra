@@ -22,7 +22,7 @@
 // Writes only the draft under wiki/_drafts/ and the logs/ queue.
 //
 // Usage:  BRAIN_ROOT=<vault> node consolidate.mjs --brief "<community>"
-//         (vault: $BRAIN_ROOT → $CLAUDE_PROJECT_DIR → cwd)
+//         (vault: the project binding → $BRAIN_ROOT → $CLAUDE_PROJECT_DIR → cwd)
 
 import { readFileSync, writeFileSync, readdirSync, existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { join, relative, resolve, basename } from 'node:path';

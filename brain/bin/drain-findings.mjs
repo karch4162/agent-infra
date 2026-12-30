@@ -7,7 +7,7 @@
 // (dedup), brain-plugin (backlog queries) and the Plugin version line (triage).
 // This script owns every payload; the agent passes them to the tracker verbatim.
 //
-// Usage (vault = --vault, else $BRAIN_ROOT, else $CLAUDE_PROJECT_DIR, else cwd):
+// Usage (vault = --vault, else the project binding, else $BRAIN_ROOT, else $CLAUDE_PROJECT_DIR, else cwd):
 //   node drain-findings.mjs search
 //   node drain-findings.mjs plan [--open <fingerprint>=<KEY> ...]
 //   node drain-findings.mjs done <fingerprint> ...

@@ -7,7 +7,7 @@
 // finds real candidates for each judgment item, emits them as questions the skill
 // asks in AskUserQuestion batches, and applies the answers.
 //
-// Usage (vault = --vault, else $BRAIN_ROOT, else $CLAUDE_PROJECT_DIR, else cwd):
+// Usage (vault = --vault, else the project binding, else $BRAIN_ROOT, else $CLAUDE_PROJECT_DIR, else cwd):
 //   node tidy-decide.mjs questions <scan.json>
 //   node tidy-decide.mjs apply <questions.jsonl> <answers.jsonl>
 //

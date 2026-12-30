@@ -19,7 +19,7 @@
 //     clusters + mirror islands), and community labeling health per mirror
 //     (never labeled — no report at all — vs all-generic "Community N" labels).
 //
-// The VAULT is resolved from $BRAIN_ROOT (→ $CLAUDE_PROJECT_DIR → cwd) or --vault;
+// The VAULT is the cwd project's binding → $BRAIN_ROOT (→ $CLAUDE_PROJECT_DIR → cwd) or --vault;
 // the script lives in the plugin, not the vault. Covered repos are auto-derived from
 // the vault's graphify/<repo>/ mirror folders (no hardcoded repo list).
 //

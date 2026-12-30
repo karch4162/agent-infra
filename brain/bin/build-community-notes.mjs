@@ -25,7 +25,7 @@
 // stubs by member overlap (Jaccard >= 0.5, greedy best-first) and reuse the prior
 // filename, carrying the new label as an alias.
 //
-// The VAULT is resolved from $BRAIN_ROOT (→ $CLAUDE_PROJECT_DIR → cwd); the script
+// The VAULT is the cwd project's binding → $BRAIN_ROOT (→ $CLAUDE_PROJECT_DIR → cwd); the script
 // lives in the plugin, not the vault, so it can't use its own location.
 //
 // Usage:  BRAIN_ROOT=<vault> node build-community-notes.mjs [name ...]

@@ -260,7 +260,9 @@ Avoid by keeping graphify **pinned** (so its import stays healthy and the auto-u
 ## Contracts (frozen — consumers depend on these)
 
 - **`BRAIN_ROOT`** — the neutral env var pointing at a project's target vault. Scripts resolve the
-  vault from `$BRAIN_ROOT` (→ `$CLAUDE_PROJECT_DIR` → cwd). A consumer-namespaced name
+  vault as `brain.mjs` does (INNOV-516): the project's own binding, then `$BRAIN_ROOT`
+  (→ `$CLAUDE_PROJECT_DIR` → cwd). In a bound project `BRAIN_ROOT` counts only when it is a
+  checkout of the bound vault; otherwise the binding wins, with a `VAULT:` line on stderr. A consumer-namespaced name
   (e.g. `AI_AGENT_MANAGER_BRAIN_ROOT`) is the inverted-ownership anti-pattern (§16.1).
 - **`graphify-out/graph.json` presence** — the detection signal the graph-before-grep hook and any
   consumer's read-path key off. Don't change without a Track B handshake (§17.1).

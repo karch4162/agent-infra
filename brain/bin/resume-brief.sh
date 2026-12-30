@@ -20,7 +20,7 @@
 # on those calls, run from inside the vault: exported globally it would also stop
 # the translation of `git -C /posix/path`, and native git could not find the vault.
 #
-# Usage (vault from $BRAIN_ROOT -> $CLAUDE_PROJECT_DIR -> $PWD):
+# Usage (vault from the project binding -> $BRAIN_ROOT -> $CLAUDE_PROJECT_DIR -> $PWD):
 #   resume-brief.sh              first line "BRIEF: origin/<default>" or
 #                                "BRIEF: worktree - <why>"; then, only when the
 #                                checkout has drifted, one "DRIFT: ..." line

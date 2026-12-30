@@ -35,7 +35,7 @@
 //   node check-governance.mjs --doctor               the working tree's brain.json
 //   node check-governance.mjs --print-codeowners     CODEOWNERS lines from `areas`
 //
-// The vault is $BRAIN_ROOT, else $CLAUDE_PROJECT_DIR, else the cwd.
+// The vault is the cwd project's binding, else $BRAIN_ROOT, else $CLAUDE_PROJECT_DIR, else the cwd.
 //
 // Contract: the first line starts with "GOVERNANCE: <verdict>".
 //   --policy/--tree  OK (exit 0) | REFUSED (exit 1)
