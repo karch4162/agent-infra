@@ -57,7 +57,7 @@ from model_roles import AGENT_MODEL, role_models  # noqa: E402
 from plan_step import run_plan_loop, write_plan_artifacts  # noqa: E402
 from run_spend import spend_usd  # noqa: E402
 from wave_run import Config, default_control, stop_file  # noqa: E402
-from worker_runtime import DirectWorkerRuntime, OrcaWorkerRuntime, WorkerError, codex_inherits_all, orca_worker_state, _orca, build_claude_reviewer_cmd, build_codex_reviewer_cmd, _resolve_agent_bin, pid_alive  # noqa: E402
+from worker_runtime import DirectWorkerRuntime, OrcaWorkerRuntime, WorkerError, codex_inherits_all, orca_worker_state, _orca, build_claude_reviewer_cmd, build_codex_reviewer_cmd, _resolve_agent_bin, pid_alive, run_alive  # noqa: E402
 
 LIVE = {"running", "starting"}
 IDLE_NOTICE_S = 20 * 60  # an Orca worker silent this long may be waiting at a prompt
@@ -199,6 +199,7 @@ class Tick:
         self._tracker = None
         self.merged_this_tick: list[str] = []
         self.merged_shas: list[str] = []
+        self.walk_collected = False  # a walker reported this tick: spawn goes before the next walk
         self.closeout_ok: bool | None = None  # None: closeout did not run this tick
 
     # ---- helpers -------------------------------------------------------------
@@ -482,11 +483,18 @@ class Tick:
     # outlives a tick (wave_run kills one at TICK_TIMEOUT_MIN), so one tick starts the walker and
     # a later one collects its report from runs/walk-<pr>-<sha7>/status.json (INNOV-515).
     def walk(self) -> None:
-        for step in (self.collect_walks, self.start_walk):
-            try:
-                step()
-            except (OSError, ValueError, KeyError, TypeError, AttributeError, WorkerError) as e:
-                self.ev("-", "walk_error", error=f"{step.__name__}: {e}"[:300])  # advisory: never fails the tick
+        """Before spawn, or a busy queue would always have a worker live. After a walk that just
+        ended the queue goes first instead (run() starts the next walk after spawn), or several
+        held PRs would keep workers from starting for as many firings."""
+        self._walk_step(self.collect_walks)
+        if not self.walk_collected:
+            self._walk_step(self.start_walk)
+
+    def _walk_step(self, step) -> None:
+        try:
+            step()
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, WorkerError) as e:
+            self.ev("-", "walk_error", error=f"{step.__name__}: {e}"[:300])  # advisory: never fails the tick
 
     def _coordinator(self, run: str = ""):
         """The coordinator's walker pieces, pointed at this repo and Run (it reads them from its env)."""
@@ -494,16 +502,34 @@ class Tick:
         cl.MAIN, cl.WALK_SH, cl.RUN, cl.BASH = str(self.repo), (self.wave_dir / "walk.sh").as_posix(), run, _bash()
         return cl
 
-    def walkers(self) -> list[tuple[Path, dict[str, Any]]]:
-        return [(p, st) for p in sorted(self.runs.glob("walk-*/status.json")) if (st := _read(p)).get("walker")]
+    def machine_runs(self) -> set[Path]:
+        """runs/ of this repo and of every repo the control folder lists: a walker brings up the
+        local stack, and there is one of those per machine."""
+        dirs = {self.wave_dir.resolve()}
+        try:
+            dirs |= {_wave_dir(r).resolve() for r in Config(default_control()).repos}
+        except ValueError as e:   # a bad number in the control config: wave_run reports it
+            self.log(f"walk: control config unreadable, counting this repo only: {e}")
+        return {d / "runs" for d in dirs}
+
+    def walker_running(self) -> bool:
+        """The walker resets the local database, so no worker or closeout starts beside it."""
+        return any(st.get("walker") and st.get("state") in LIVE and run_alive(st, p.parent)
+                   for runs in self.machine_runs() for p in runs.glob("walk-*/status.json") if (st := _read(p)))
 
     def collect_walks(self) -> None:
         if not self.execute:   # reading a worker_done consumes it
             return
-        for path, st in self.walkers():
+        for path in sorted(self.runs.glob("walk-*/status.json")):
+            st = _read(path)
+            if not st.get("walker"):   # a repo's own walk.sh run
+                continue
             if st.get("state") in LIVE:
                 cl = self._coordinator(st["run"])
-                d = st.get("dispatch")
+                if not st.get("dispatch"):   # the tick died inside the launch: its Run knows what started
+                    listed = cl.oj("orchestration", "worker-list", "--run", st["run"])
+                    st["dispatch"] = next((w.get("dispatchId") for w in listed.get("workers") or []), None)
+                d = st["dispatch"]
                 # show before the mail: a dispatch seen settled here has already sent its worker_done
                 show = cl.oj("orchestration", "worker-show", "--dispatch", d) if d else {}
                 got = cl.walker_report(d)
@@ -512,14 +538,22 @@ class Tick:
                 if not got:
                     live = (str(show.get("liveness") or "").split() or ["live"])[0] in ("live", "unverifiable")
                     # an unreadable Orca is not a finished walker: wait a day for it to come back
-                    late = time.time() - float(st["started_at"]) > (WALK_CAP_S if show or not d else 86400)
+                    late = time.time() - float(st["started_at"]) > (WALK_CAP_S if show or (not d and "workers" in listed) else 86400)
                     if show.get("stage") != "settled" and live and not late:
                         continue
-                    if d and show.get("stage") != "settled":
-                        cl.oj("orchestration", "worker-stop", "--dispatch", d)
+                    if d and show.get("stage") != "settled" and _orca(
+                            ["orchestration", "worker-stop", "--dispatch", d, "--json"]).returncode != 0:
+                        # not proven stopped: it may still hold the database, so it keeps the machine
+                        if not st.get("stop_noticed"):
+                            self.notice(f"{path.parent.name}: walker {d} could not be stopped; no worker starts until it "
+                                        f"is. Stop it in Orca, or delete runs/{path.parent.name} if it is gone")
+                            st["stop_noticed"] = _now()
+                            _write(path, st)
+                        continue
                     got = "blocked", "BLOCKED - the walker " + ("did not finish in time" if late else "ended without a report")
                 st.update(state="exited", result=got[0], summary=got[1])
                 _write(path, st)   # the mail is read once: keep the report before posting it
+                self.walk_collected = True
             if st.get("state") == "exited":
                 self.report_walk(path, st)
 
@@ -558,16 +592,6 @@ class Tick:
                 self.notice(f"{ticket}: walk worktree not removed: {st['path']}")
         _sh(["git", "branch", "-D", st["base"]], self.repo)
 
-    def live_anywhere(self) -> int:
-        """Live workers and walkers in this repo and every repo the control folder lists: a
-        walker brings up the local stack, and there is one of those per machine."""
-        dirs = {self.wave_dir.resolve()}
-        try:
-            dirs |= {_wave_dir(r).resolve() for r in Config(default_control()).repos}
-        except ValueError as e:   # a bad number in the control config: wave_run reports it
-            self.log(f"walk: control config unreadable, counting this repo only: {e}")
-        return sum(_active_worker_count(d / "runs") for d in dirs)
-
     def start_walk(self) -> None:
         if not (self.wave_dir / "walk.sh").is_file():
             return
@@ -575,7 +599,7 @@ class Tick:
                 if st.get("state") == "done_held" and st.get("pr_number") and not st.get("pr_closed")]
         if not held or stop_file().exists():
             return
-        if self.cfg.max_implement_workers < 1 or self.live_anywhere():   # wave_run hands down what the machine has left
+        if self.cfg.max_implement_workers < 1 or any(map(_active_worker_count, self.machine_runs())):   # wave_run hands down what the machine has left
             self.log("walk deferred: a worker or walker is live, or no worker slot is free")
             return
         pid = int(_read(self.auto / PENDING_NAME).get("pid") or 0)
@@ -692,6 +716,9 @@ class Tick:
         if stop_file().exists():   # a tick run outside wave_run must honour the kill switch too (INNOV-454)
             self.notice(f"STOP file present ({stop_file()}): no new workers")
             return
+        if self.walker_running():
+            self.log("spawn deferred: a walker is live")
+            return
         # wave_run passes the firing's trigger; only "owner" lifts the scheduled limits.
         trigger = "owner" if os.environ.get("WAVE_TRIGGER") == "owner" else "scheduled"
         rep = run_watch(wave_dir=self.wave_dir, dry_run=not self.execute, execute=self.execute,
@@ -779,7 +806,7 @@ class Tick:
         if any(st.get("state") in LIVE and self.alive(p, st) for p, st in self.statuses()):
             self.log("closeout deferred: workers still live")
             return
-        if any(st.get("state") in LIVE for _, st in self.walkers()):   # it owns the database closeout tests on
+        if self.walker_running():
             self.log("closeout deferred: a walker is live")
             return
         if not self.execute:
@@ -896,8 +923,10 @@ class Tick:
             self.ci()
             self.challenge()
             self.merge()
-            self.walk()   # before spawn: a busy queue would otherwise always have a worker live
+            self.walk()
             self.spawn(lock)
+            if self.walk_collected:
+                self._walk_step(self.start_walk)
             self.closeout()
             self.sweep()
         finally:

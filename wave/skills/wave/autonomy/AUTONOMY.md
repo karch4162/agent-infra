@@ -99,10 +99,11 @@ information only: the run stays `done_held` and nothing merges because of it.
   The verdicts therefore appear one firing after the walk ends (or on the next `--loop` pass).
 - One walker at a time. It starts only when no worker or walker is live in this repo or any repo
   the control folder lists, a worker slot is free, and neither `STOP` nor the budget pause is on.
-  While it runs it takes a worker slot, and closeout waits for it (both use the local database).
+  While it runs it takes a worker slot, and no tick on the machine starts a worker or a closeout
+  (they share the local database). The tick that collects a walk spawns first and walks the next PR only if nothing started.
 - The walker always runs as an Orca worker, whatever `WAVE_RUNTIME` says, in a new worktree at the PR's head.
   With Orca unreachable nothing starts: one notice per head, and every tick tries again.
-- A walker that is blocked, ends without a report, or runs past 2 hours (it is stopped) counts as
+- A walker that is blocked, ends without a report, or runs past 2 hours (it is stopped first) counts as
   `not walked`. That head is not walked again: push a commit, or remove `walk` from the run's
   `status.json`. Its worktree is kept to look at; a completed walk's is removed.
 - Walkers are not tickets: they use neither the daily cap nor `WAVE_BUDGET_PER_DAY_USD`, and

@@ -861,7 +861,7 @@ class TickWalksHeldPrs(unittest.TestCase):
         self.started, self.comments, self.calls = [], [], []
         self.mail = {}             # dispatch -> (outcome, body): the walker's worker_done, once sent
         self.show = {"stage": "input_accepted", "liveness": "live", "workspace": "r1::/wt/walk"}
-        self.comment_rc = 0
+        self.comment_rc = self.stop_rc = 0
         self.orca_up = True
         # fail closed: nothing here may reach the real gh, orca, git or bash
         for target in (mock.patch.dict(os.environ, {"WAVE_CONTROL_DIR": str(self.control)}),
@@ -869,7 +869,8 @@ class TickWalksHeldPrs(unittest.TestCase):
                        mock.patch.object(self.at, "_orca", self.fake_orca),
                        mock.patch.object(self.at, "_bash", lambda: "bash"),
                        mock.patch.object(self.at.OrcaWorkerRuntime, "repo_id", self.fake_repo_id),
-                       mock.patch.object(backlog_watch, "run_alive", lambda st, d, orca=None: st.get("alive", True)),
+                       mock.patch.object(backlog_watch, "run_alive", self.fake_alive),
+                       mock.patch.object(self.at, "run_alive", self.fake_alive),
                        mock.patch.object(self.cl, "gh", self.fake_gh),
                        mock.patch.object(self.cl, "oj", self.fake_oj),
                        mock.patch.object(self.cl, "log", lambda *a: None),
@@ -878,6 +879,9 @@ class TickWalksHeldPrs(unittest.TestCase):
                        mock.patch.object(self.cl, "WALKERS", [])):
             target.start()
             self.addCleanup(target.stop)
+
+    def fake_alive(self, st, d, orca=None):
+        return not st.get("walker") or self.show.get("stage") != "settled"
 
     def held(self, name, pr, **kw):
         d = self.wave / "runs" / name
@@ -917,7 +921,7 @@ class TickWalksHeldPrs(unittest.TestCase):
 
     def fake_orca(self, args):
         self.calls.append(["orca", *args])
-        return subprocess.CompletedProcess(args, 0, "{}", "")
+        return subprocess.CompletedProcess(args, self.stop_rc if "worker-stop" in args else 0, "{}", "")
 
     def fake_oj(self, *args):
         self.calls.append(["orca", *args])
@@ -928,6 +932,8 @@ class TickWalksHeldPrs(unittest.TestCase):
             return {"dispatchId": f"ctx_{len(self.started)}"}
         if args[1] == "worker-show":
             return self.show
+        if args[1] == "worker-list":
+            return {"workers": [{"dispatchId": f"ctx_{len(self.started)}"}]}
         if args[1] == "check" and "--ack" not in args:
             return {"messages": [{"type": "worker_done", "body": b, "payload": {"dispatchId": d, "outcome": o}}
                                  for d, (o, b) in self.mail.items()]}
@@ -1009,9 +1015,13 @@ class TickWalksHeldPrs(unittest.TestCase):
         self.show, up = {}, self.show                 # Orca cannot be asked: not proof the walker is gone
         self.tick()
         self.assertEqual(self.comments, [])
-        self.show = up
+        self.show, self.stop_rc = up, 1               # a stop Orca did not confirm frees nothing
+        self.assertEqual(len(self.tick().report["notices"]), 1)
+        self.assertEqual(self.tick().report["notices"], [])
+        self.assertEqual((self.comments, backlog_watch._active_worker_count(self.wave / "runs")), ([], 1))
+        self.stop_rc = 0
         self.tick()
-        self.assertIn(["orca", "orchestration", "worker-stop", "--dispatch", "ctx_1"], self.calls)
+        self.assertIn(["orca", "orchestration", "worker-stop", "--dispatch", "ctx_1", "--json"], self.calls)
         self.assertEqual(self.st()["walk"]["outcome"], "not walked")
 
     def test_a_failed_comment_is_retried_not_lost(self):
@@ -1062,8 +1072,45 @@ class TickWalksHeldPrs(unittest.TestCase):
         self.assertEqual(len(self.started), 1)
         self.assertEqual(backlog_watch._active_worker_count(self.wave / "runs"), 1)
         self.finish("OK: /admin/users")
-        self.tick()                                   # collected, so the next PR's walk starts
+        self.tick()                                   # collected: the queue goes first this tick
+        self.assertEqual(len(self.started), 1)
+        self.tick()
         self.assertEqual(len(self.started), 2)
+
+    def full_tick(self, spawn):
+        t = self.at.Tick(repo=self.repo, execute=True, log=lambda m: None)
+        t._slug = "o/r"
+        for stage in ("reconcile", "ci", "challenge", "merge", "closeout", "sweep"):
+            setattr(t, stage, lambda: None)
+        with mock.patch.object(self.at, "run_watch", spawn):
+            t.run()
+
+    def test_no_worker_starts_beside_a_walker_and_the_queue_goes_first_after_one(self):
+        self.prs[2] = {**self.prs[1], "headRefOid": "c" * 40}
+        self.held("ent-2", 2)
+        asked = []
+
+        def spawn(**kw):
+            asked.append(len(self.started))
+            return backlog_watch.WatchReport(ts="", enabled=True, dry_run=False, execute=True)
+        self.full_tick(spawn)
+        self.assertEqual((len(self.started), asked), (1, []))      # a walk started, so no worker did
+        self.full_tick(spawn)
+        self.assertEqual((len(self.started), asked), (1, []))
+        self.finish("OK: /admin/users")
+        self.full_tick(spawn)
+        self.assertEqual((len(self.started), asked), (2, [1]))     # queue asked first, then the next walk
+
+    def test_a_walker_whose_dispatch_was_never_recorded_is_found_through_its_run(self):
+        self.tick()
+        p = self.wave / "runs" / "walk-1-aaaaaaa" / "status.json"
+        st = json.loads(p.read_text(encoding="utf-8"))
+        st.pop("dispatch")                            # killed between Orca's answer and the write
+        p.write_text(json.dumps({**st, "state": "starting", "started_at": time.time() - self.at.WALK_CAP_S - 1}),
+                     encoding="utf-8")
+        self.tick()
+        self.assertIn(["orca", "orchestration", "worker-stop", "--dispatch", "ctx_1", "--json"], self.calls)
+        self.assertEqual((len(self.started), self.st()["walk"]["outcome"]), (1, "not walked"))
 
     def test_no_free_slot_or_stop_starts_nothing(self):
         with mock.patch.dict(os.environ, {"WAVE_MAX_IMPLEMENT_WORKERS": "0"}):
