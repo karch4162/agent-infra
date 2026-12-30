@@ -11,6 +11,7 @@ RUN, STATE, WAVE, MAIN = (os.environ.get(k, '') for k in ('RUN','STATE','WAVE_HO
 BASE = os.environ.get('BASE_BRANCH', '')
 WALK_SH = os.environ.get('WALK_SH', '')   # the repo's .claude/wave/walk.sh; absent = no walks
 REPO = os.environ.get('REPO_ID', '')   # Orca repo id, scopes the sweep
+BASH = 'bash'   # the tick sets Git's bash: a scheduler's PATH may find WSL's first
 CONFIG = os.environ.get('WAVE_CONFIG', '')   # the repo's config.env, as lib.sh resolved it
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 # gh and orca print UTF-8; Windows' locale default (cp1252) failed on a PR body's em dash (INNOV-480)
@@ -494,23 +495,35 @@ def build_integration(prs):
         git('worktree', 'remove', '--force', tmp); shutil.rmtree(tmp, ignore_errors=True)
     return branch, included, left
 
-def run_walker(name, checklist, place, where):
-    """One walker, waited on for its own worker_done. Returns (outcome, summary); a walker that
-    did not start or never reported is ('blocked', why)."""
-    p = subprocess.run(['bash', WALK_SH, name], input=checklist, capture_output=True, cwd=MAIN, **TEXT,
+def start_walker(name, checklist, place, where):
+    """(dispatch id, '') of a started walker, or (None, why it did not start)."""
+    p = subprocess.run([BASH, WALK_SH, name], input=checklist, capture_output=True, cwd=MAIN, **TEXT,
                        env=dict(os.environ, DRY_RUN='1'))
     if p.returncode or not p.stdout.strip():
-        return 'blocked', f'BLOCKED - walk.sh printed no prompt (exit {p.returncode})'
+        return None, f'BLOCKED - walk.sh printed no prompt (exit {p.returncode})'
     r = oj('orchestration', 'worker-start', '--run', RUN, '--spec', p.stdout + WALK_SUFFIX.format(where=where),
            '--agent', 'claude', *place)
     dispatch = r.get('dispatchId')
-    if not dispatch: return 'blocked', f'BLOCKED - walker {name} failed to start'
+    if not dispatch: return None, f'BLOCKED - walker {name} failed to start'
     WALKERS.append(name); log(f'walker {name} started on {where}; waiting')
+    return dispatch, ''
+
+def walker_report(dispatch, *wait):
+    """One read of the Run's mail: the walker's (outcome, summary), or None when it has not reported.
+    dispatch None takes any worker_done (the tick gives each walker a Run of its own)."""
+    r = oj('orchestration', 'check', '--run', RUN, *wait)
+    done = [m for m in r.get('messages', []) if m.get('type') == 'worker_done' and dispatch in (None, payload(m).get('dispatchId'))]
+    if r.get('deliveryId'): oj('orchestration', 'check', '--run', RUN, '--ack', r['deliveryId'], '--timeout-ms', '1')
+    return (payload(done[0]).get('outcome') or 'failed', done[0].get('body') or '') if done else None
+
+def run_walker(name, checklist, place, where):
+    """One walker, waited on for its own worker_done. Returns (outcome, summary); a walker that
+    did not start or never reported is ('blocked', why)."""
+    dispatch, why = start_walker(name, checklist, place, where)
+    if not dispatch: return 'blocked', why
     for _ in range(8):   # up to 2h; walk.sh time-boxes itself at ~45 min
-        r = oj('orchestration', 'check', '--run', RUN, '--wait', '--types', 'worker_done', '--timeout-ms', '900000')
-        done = [m for m in r.get('messages', []) if m.get('type') == 'worker_done' and payload(m).get('dispatchId') == dispatch]
-        if r.get('deliveryId'): oj('orchestration', 'check', '--run', RUN, '--ack', r['deliveryId'], '--timeout-ms', '1')
-        if done: return payload(done[0]).get('outcome') or 'failed', done[0].get('body') or ''
+        got = walker_report(dispatch, '--wait', '--types', 'worker_done', '--timeout-ms', '900000')
+        if got: return got
     return 'blocked', f'BLOCKED - walker {name} sent no worker_done in 2h'
 
 def walk_verdicts(summary, routes):

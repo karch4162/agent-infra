@@ -838,6 +838,282 @@ class TickIgnoresWalkers(unittest.TestCase):
             self.assertIn("uncommitted", tick.report["notices"][0])
 
 
+class TickWalksHeldPrs(unittest.TestCase):
+    """INNOV-515: the tick walks a held, open PR once per head sha, for the human who merges it."""
+
+    ROUTE = "NOT VERIFIED IN BROWSER: /admin/users"
+
+    def setUp(self):
+        import autonomy_tick
+        import coordinator_loop
+        self.at, self.cl = autonomy_tick, coordinator_loop
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.repo = Path(td.name) / "repo"
+        self.wave = self.repo / ".claude" / "wave"
+        (self.wave / "runs").mkdir(parents=True)
+        (self.wave / "config.env").write_text("WAVE_TRACKER=jira\nWAVE_BUDGET_GUARD=0\n", encoding="utf-8")
+        (self.wave / "walk.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+        self.control = Path(td.name) / "control"
+        self.control.mkdir()
+        self.prs = {1: {"state": "OPEN", "headRefOid": "a" * 40, "body": f"x\r\n{self.ROUTE}\r\n"}}
+        self.held("ent-1", 1)
+        self.started, self.comments, self.calls = [], [], []
+        self.mail = {}             # dispatch -> (outcome, body): the walker's worker_done, once sent
+        self.show = {"stage": "input_accepted", "liveness": "live", "workspace": "r1::/wt/walk"}
+        self.comment_rc = 0
+        self.orca_up = True
+        # fail closed: nothing here may reach the real gh, orca, git or bash
+        for target in (mock.patch.dict(os.environ, {"WAVE_CONTROL_DIR": str(self.control)}),
+                       mock.patch.object(self.at, "_sh", self.fake_sh),
+                       mock.patch.object(self.at, "_orca", self.fake_orca),
+                       mock.patch.object(self.at, "_bash", lambda: "bash"),
+                       mock.patch.object(self.at.OrcaWorkerRuntime, "repo_id", self.fake_repo_id),
+                       mock.patch.object(backlog_watch, "run_alive", lambda st, d, orca=None: st.get("alive", True)),
+                       mock.patch.object(self.cl, "gh", self.fake_gh),
+                       mock.patch.object(self.cl, "oj", self.fake_oj),
+                       mock.patch.object(self.cl, "log", lambda *a: None),
+                       mock.patch.object(self.cl.subprocess, "run", self.fake_run),
+                       *(mock.patch.object(self.cl, k, "") for k in ("MAIN", "WALK_SH", "RUN", "BASH")),
+                       mock.patch.object(self.cl, "WALKERS", [])):
+            target.start()
+            self.addCleanup(target.stop)
+
+    def held(self, name, pr, **kw):
+        d = self.wave / "runs" / name
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "status.json").write_text(json.dumps({
+            "ticket_id": name.upper(), "state": "done_held", "pr": f"u/{pr}", "pr_number": pr, **kw}), encoding="utf-8")
+
+    def st(self, name="ent-1"):
+        return json.loads((self.wave / "runs" / name / "status.json").read_text(encoding="utf-8"))
+
+    def fake_repo_id(self):
+        if not self.orca_up:
+            raise self.at.WorkerError("orca is not running")
+        return "r1"
+
+    def fake_run(self, args, **kw):   # walk.sh's DRY_RUN prompt is the only process started here
+        self.assertEqual(args[0], "bash")
+        return subprocess.CompletedProcess(args, 0, "WALK PROMPT\n" + kw["input"], "")
+
+    def fake_gh(self, *args):
+        return json.dumps({"body": self.prs[int(args[2])]["body"]})
+
+    def fake_sh(self, args, cwd, input_text=None, **kw):
+        self.calls.append(args)
+        rc, out = 0, ""
+        if args[:3] == ["gh", "pr", "view"]:
+            out = json.dumps(self.prs[int(args[3])])
+        elif args[:3] == ["gh", "pr", "comment"]:
+            rc = self.comment_rc
+            if not rc:
+                self.comments.append((int(args[3]), input_text))
+        elif args[:2] == ["git", "rev-parse"]:
+            out = self.prs[int(args[-1].split("walk-base-")[1].split("-")[0])]["headRefOid"] + "\n"
+        elif args[0] == "gh":
+            self.fail(f"unexpected {args}")
+        return subprocess.CompletedProcess(args, rc, out, "")
+
+    def fake_orca(self, args):
+        self.calls.append(["orca", *args])
+        return subprocess.CompletedProcess(args, 0, "{}", "")
+
+    def fake_oj(self, *args):
+        self.calls.append(["orca", *args])
+        if args[1] == "run-create":
+            return {"run": {"id": f"run_{len(self.started) + 1}"}}
+        if args[1] == "worker-start":
+            self.started.append(args)
+            return {"dispatchId": f"ctx_{len(self.started)}"}
+        if args[1] == "worker-show":
+            return self.show
+        if args[1] == "check" and "--ack" not in args:
+            return {"messages": [{"type": "worker_done", "body": b, "payload": {"dispatchId": d, "outcome": o}}
+                                 for d, (o, b) in self.mail.items()]}
+        return {}
+
+    def tick(self, execute=True):
+        t = self.at.Tick(repo=self.repo, execute=execute, log=lambda m: None)
+        t._slug = "o/r"
+        t.track = lambda *a, **k: None
+        t.walk()
+        return t
+
+    def finish(self, body, outcome="succeeded"):
+        self.mail[f"ctx_{len(self.started)}"] = (outcome, body)
+
+    def held_md(self):
+        p = self.wave / "autonomy" / "human_held.md"
+        return p.read_text(encoding="utf-8") if p.exists() else ""
+
+    def test_a_held_pr_is_walked_once_per_head(self):
+        self.tick()
+        self.assertEqual(len(self.started), 1)
+        spec = self.started[0][self.started[0].index("--spec") + 1]
+        self.assertIn("PR #1: " + self.ROUTE, spec)
+        self.assertEqual(self.started[0][self.started[0].index("--base-branch") + 1], "wave/walk-base-1-aaaaaaa")
+        self.assertEqual((self.st()["walk"]["sha"], self.st()["walk"]["outcome"]), ("a" * 40, "running"))
+        self.tick()                                   # still walking: neither reported nor started again
+        self.assertEqual((len(self.started), self.comments), (1, []))
+        self.finish("OK: /admin/users")
+        self.tick()
+        self.tick()                                   # same head: no second walk, no second comment
+        self.assertEqual(len(self.started), 1)
+        self.assertEqual(len(self.comments), 1)
+        self.assertIn("OK: /admin/users", self.comments[0][1])
+        self.assertEqual(self.st()["walk"]["outcome"], "ok")
+        self.assertEqual(self.st()["state"], "done_held")   # information only: the hold stands
+        self.assertFalse([c for c in self.calls if "merge" in c])
+        self.assertEqual(self.held_md(), "")
+
+    def test_a_new_head_is_walked_again(self):
+        self.tick()
+        self.finish("OK: /admin/users")
+        self.tick()
+        self.prs[1]["headRefOid"] = "b" * 40
+        self.tick()
+        self.assertEqual(len(self.started), 2)
+        self.assertEqual(self.st()["walk"]["sha"], "b" * 40)
+
+    def test_findings_and_unwalked_routes_reach_the_pr_and_the_human(self):
+        self.prs[1]["body"] += "MIGRATION: yes\nNOT VERIFIED IN BROWSER: /orgs\n"
+        self.tick()
+        self.finish("OK: /orgs\nFINDING: /admin/users - save; observed: 500; expected: 200\nFINDING: /other - broken")
+        self.tick()
+        body = self.comments[0][1]
+        for line in ("OK: /orgs", "FINDING: /admin/users - save", "NOT WALKED: MIGRATION: yes", "FINDING: /other - broken"):
+            self.assertIn(line, body)
+        self.assertEqual(self.st()["walk"]["outcome"], "finding")
+        self.assertIn("ENT-1: walk of u/1", self.held_md())
+
+    def test_a_blocked_or_silent_walker_is_not_walked_never_ok(self):
+        self.tick()
+        self.finish("DONE - WALK - BLOCKED - no browser\nOK: /admin/users", outcome="failed")
+        self.tick()
+        self.assertEqual(self.st()["walk"]["outcome"], "not walked")
+        self.assertIn("BLOCKED - no browser", self.comments[0][1])
+        self.prs[1]["headRefOid"] = "b" * 40
+        self.tick()
+        self.show = {"stage": "settled"}              # it ended and no worker_done is in the mail
+        self.tick()
+        self.assertEqual(self.st()["walk"]["outcome"], "not walked")
+        self.assertIn("NOT WALKED: /admin/users", self.comments[1][1])
+        self.assertEqual(self.held_md().count("not walked"), 2)
+
+    def test_a_walker_past_the_cap_is_stopped_and_reported(self):
+        self.tick()
+        p = self.wave / "runs" / "walk-1-aaaaaaa" / "status.json"
+        st = json.loads(p.read_text(encoding="utf-8"))
+        p.write_text(json.dumps({**st, "started_at": time.time() - self.at.WALK_CAP_S - 1}), encoding="utf-8")
+        self.show, up = {}, self.show                 # Orca cannot be asked: not proof the walker is gone
+        self.tick()
+        self.assertEqual(self.comments, [])
+        self.show = up
+        self.tick()
+        self.assertIn(["orca", "orchestration", "worker-stop", "--dispatch", "ctx_1"], self.calls)
+        self.assertEqual(self.st()["walk"]["outcome"], "not walked")
+
+    def test_a_failed_comment_is_retried_not_lost(self):
+        self.tick()
+        self.finish("OK: /admin/users")
+        self.comment_rc = 1
+        self.tick()
+        self.mail.clear()                             # Orca hands a worker_done out once
+        self.comment_rc = 0
+        self.tick()
+        self.assertEqual(len(self.comments), 1)
+        self.assertIn("OK: /admin/users", self.comments[0][1])
+
+    def test_no_walk_sh_or_no_walk_lines_does_nothing(self):
+        (self.wave / "walk.sh").unlink()
+        self.tick()
+        self.assertEqual(self.calls, [])
+        (self.wave / "walk.sh").write_text("", encoding="utf-8")
+        self.prs[1]["body"] = "MIGRATION: no"
+        self.tick()
+        self.assertEqual(self.started, [])
+        self.assertNotIn("walk", self.st())
+
+    def test_a_pr_that_is_not_open_is_not_walked(self):
+        self.prs[1]["state"] = "MERGED"
+        self.tick()
+        self.assertEqual(self.started, [])
+
+    def test_no_walk_while_a_worker_is_live_here_or_in_another_control_repo(self):
+        other = self.repo.parent / "other"
+        (self.control / "config.env").write_text(f"WAVE_CONTROL_REPOS={other}\n", encoding="utf-8")
+        for runs in (self.wave / "runs", other / ".claude" / "wave" / "runs"):
+            with self.subTest(runs=str(runs)):
+                p = runs / "ent-9" / "status.json"
+                p.parent.mkdir(parents=True)
+                p.write_text(json.dumps({"state": "running"}), encoding="utf-8")
+                self.tick()
+                self.assertEqual(self.started, [])
+                p.unlink()
+        self.tick()                                   # negative control: only the live worker held it back
+        self.assertEqual(len(self.started), 1)
+
+    def test_one_walker_at_a_time_and_it_takes_a_worker_slot(self):
+        self.prs[2] = {**self.prs[1], "headRefOid": "c" * 40}
+        self.held("ent-2", 2)
+        self.tick()
+        self.tick()
+        self.assertEqual(len(self.started), 1)
+        self.assertEqual(backlog_watch._active_worker_count(self.wave / "runs"), 1)
+        self.finish("OK: /admin/users")
+        self.tick()                                   # collected, so the next PR's walk starts
+        self.assertEqual(len(self.started), 2)
+
+    def test_no_free_slot_or_stop_starts_nothing(self):
+        with mock.patch.dict(os.environ, {"WAVE_MAX_IMPLEMENT_WORKERS": "0"}):
+            self.tick()
+        (self.control / "STOP").write_text("", encoding="utf-8")
+        self.tick()
+        self.assertEqual(self.started, [])
+
+    def test_dry_run_reports_would_walk_and_changes_nothing(self):
+        before = self.st()
+        t = self.tick(execute=False)
+        self.assertEqual([(e["ticket"], e["pr"]) for e in t.report["events"] if e["event"] == "would_walk"], [("ENT-1", 1)])
+        self.assertEqual((self.started, self.comments, self.st()), ([], [], before))
+        self.assertFalse([c for c in self.calls if c[0] in ("orca", "git")])
+
+    def test_an_unreachable_orca_is_noticed_once_and_retried(self):
+        self.orca_up = False
+        self.assertEqual(len(self.tick().report["notices"]), 1)
+        self.assertEqual(self.tick().report["notices"], [])
+        self.orca_up = True
+        self.tick()
+        self.assertEqual(len(self.started), 1)
+
+    def test_closeout_waits_for_a_live_walker(self):
+        # the walker resets the database the closeout tests against
+        self.tick()
+        t = self.at.Tick(repo=self.repo, execute=False, log=lambda m: None)
+        t.cfg = mock.Mock(closeout_cmd="echo hi")
+        t.merged_this_tick = ["ENT-3"]
+        t.closeout()
+        self.assertEqual(t.report["events"], [])
+        self.finish("OK: /admin/users")
+        self.tick()
+        t.closeout()
+        self.assertEqual([e["event"] for e in t.report["events"]], ["would_closeout"])
+
+
+class WalkerLiveness(unittest.TestCase):
+    def test_a_walker_is_live_until_its_dispatch_settles(self):
+        # not summary.md, which walk.sh has it write before worker_done, nor a terminal it may not have
+        import worker_runtime
+        with tempfile.TemporaryDirectory() as td:
+            (Path(td) / "summary.md").write_text("DONE", encoding="utf-8")
+            st = {"runtime": "orca", "walker": True, "dispatch": "ctx_1"}
+            for rc, out, live in ((0, '{"result":{"stage":"input_accepted"}}', True), (1, "", True),
+                                  (0, '{"result":{"stage":"settled"}}', False)):
+                orca = lambda args: subprocess.CompletedProcess(args, rc, out, "")
+                self.assertEqual(worker_runtime.run_alive(st, Path(td), orca), live, out)
+
+
 class CloseoutSurvivesTickDeath(unittest.TestCase):
     """INNOV-447: sportify 2026-11-16 merged #489, then the tick was killed before closeout
     finished; no later tick merged anything, so closeout never ran."""
