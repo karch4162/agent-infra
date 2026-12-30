@@ -508,13 +508,13 @@ def start_walker(name, checklist, place, where):
     WALKERS.append(name); log(f'walker {name} started on {where}; waiting')
     return dispatch, ''
 
-def walker_report(dispatch, *wait):
-    """One read of the Run's mail: the walker's (outcome, summary), or None when it has not reported.
-    dispatch None takes any worker_done (the tick gives each walker a Run of its own)."""
-    r = oj('orchestration', 'check', '--run', RUN, *wait)
-    done = [m for m in r.get('messages', []) if m.get('type') == 'worker_done' and dispatch in (None, payload(m).get('dispatchId'))]
-    if r.get('deliveryId'): oj('orchestration', 'check', '--run', RUN, '--ack', r['deliveryId'], '--timeout-ms', '1')
+def walker_report(messages, dispatch):
+    """The walker's (outcome, summary) among a Run's messages, or None when it has not reported."""
+    done = [m for m in messages if m.get('type') == 'worker_done' and payload(m).get('dispatchId') == dispatch]
     return (payload(done[0]).get('outcome') or 'failed', done[0].get('body') or '') if done else None
+
+def restore_db():   # a walker resets the shared database; bring it back for the main checkout
+    return subprocess.run('npm run db:start', shell=True, cwd=MAIN, capture_output=True).returncode == 0
 
 def run_walker(name, checklist, place, where):
     """One walker, waited on for its own worker_done. Returns (outcome, summary); a walker that
@@ -522,7 +522,9 @@ def run_walker(name, checklist, place, where):
     dispatch, why = start_walker(name, checklist, place, where)
     if not dispatch: return 'blocked', why
     for _ in range(8):   # up to 2h; walk.sh time-boxes itself at ~45 min
-        got = walker_report(dispatch, '--wait', '--types', 'worker_done', '--timeout-ms', '900000')
+        r = oj('orchestration', 'check', '--run', RUN, '--wait', '--types', 'worker_done', '--timeout-ms', '900000')
+        got = walker_report(r.get('messages', []), dispatch)
+        if r.get('deliveryId'): oj('orchestration', 'check', '--run', RUN, '--ack', r['deliveryId'], '--timeout-ms', '1')
         if got: return got
     return 'blocked', f'BLOCKED - walker {name} sent no worker_done in 2h'
 
@@ -627,9 +629,7 @@ def walk():
     take_lock()
     try:
         d = load(); result = walk_phase(d)
-        if WALKERS:   # the walker reset the shared database; bring it back for the main checkout
-            ok = subprocess.run('npm run db:start', shell=True, cwd=MAIN, capture_output=True).returncode == 0
-            result += ' | db:start back up' if ok else ' | db:start NOT confirmed'
+        if WALKERS: result += ' | db:start back up' if restore_db() else ' | db:start NOT confirmed'
         if result: d['walk'] = result
         save(d)
     finally:

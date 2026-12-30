@@ -897,7 +897,10 @@ class TickWalksHeldPrs(unittest.TestCase):
             raise self.at.WorkerError("orca is not running")
         return "r1"
 
-    def fake_run(self, args, **kw):   # walk.sh's DRY_RUN prompt is the only process started here
+    def fake_run(self, args, **kw):   # walk.sh's DRY_RUN prompt and db:start are all that runs here
+        self.calls.append(args)
+        if args == "npm run db:start":
+            return subprocess.CompletedProcess(args, 0, "", "")
         self.assertEqual(args[0], "bash")
         return subprocess.CompletedProcess(args, 0, "WALK PROMPT\n" + kw["input"], "")
 
@@ -934,10 +937,10 @@ class TickWalksHeldPrs(unittest.TestCase):
             return self.show
         if args[1] == "worker-list":
             return {"workers": [{"dispatchId": f"ctx_{len(self.started)}"}]}
-        if args[1] == "check" and "--ack" not in args:
-            return {"messages": [{"type": "worker_done", "body": b, "payload": {"dispatchId": d, "outcome": o}}
+        if args[1] == "inbox":        # Orca's shape: --full gives the payload as a JSON string
+            return {"messages": [{"type": "worker_done", "body": b, "payload": json.dumps({"dispatchId": d, "outcome": o})}
                                  for d, (o, b) in self.mail.items()]}
-        return {}
+        self.fail(f"unexpected orca {args}")   # check: Orca refuses it to any session but the Run's own
 
     def tick(self, execute=True):
         t = self.at.Tick(repo=self.repo, execute=execute, log=lambda m: None)
@@ -972,6 +975,7 @@ class TickWalksHeldPrs(unittest.TestCase):
         self.assertEqual(self.st()["state"], "done_held")   # information only: the hold stands
         self.assertFalse([c for c in self.calls if "merge" in c])
         self.assertEqual(self.held_md(), "")
+        self.assertEqual(self.calls.count("npm run db:start"), 1)   # the walker reset the shared database
 
     def test_a_new_head_is_walked_again(self):
         self.tick()
@@ -1029,7 +1033,7 @@ class TickWalksHeldPrs(unittest.TestCase):
         self.finish("OK: /admin/users")
         self.comment_rc = 1
         self.tick()
-        self.mail.clear()                             # Orca hands a worker_done out once
+        self.mail.clear()                             # the report is on disk: Orca is not asked again
         self.comment_rc = 0
         self.tick()
         self.assertEqual(len(self.comments), 1)
@@ -1111,6 +1115,15 @@ class TickWalksHeldPrs(unittest.TestCase):
         self.tick()
         self.assertIn(["orca", "orchestration", "worker-stop", "--dispatch", "ctx_1", "--json"], self.calls)
         self.assertEqual((len(self.started), self.st()["walk"]["outcome"]), (1, "not walked"))
+
+    def test_no_walk_beside_a_closeout_left_running_in_another_repo(self):
+        other = self.repo.parent / "other"
+        (self.control / "config.env").write_text(f"WAVE_CONTROL_REPOS={other}\n", encoding="utf-8")
+        p = other / ".claude" / "wave" / "autonomy" / "closeout-pending.json"
+        p.parent.mkdir(parents=True)
+        p.write_text(json.dumps({"pid": os.getpid()}), encoding="utf-8")
+        self.tick()
+        self.assertEqual(self.started, [])
 
     def test_no_free_slot_or_stop_starts_nothing(self):
         with mock.patch.dict(os.environ, {"WAVE_MAX_IMPLEMENT_WORKERS": "0"}):

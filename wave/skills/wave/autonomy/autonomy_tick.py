@@ -518,7 +518,7 @@ class Tick:
                    for runs in self.machine_runs() for p in runs.glob("walk-*/status.json") if (st := _read(p)))
 
     def collect_walks(self) -> None:
-        if not self.execute:   # reading a worker_done consumes it
+        if not self.execute:
             return
         for path in sorted(self.runs.glob("walk-*/status.json")):
             st = _read(path)
@@ -532,7 +532,10 @@ class Tick:
                 d = st["dispatch"]
                 # show before the mail: a dispatch seen settled here has already sent its worker_done
                 show = cl.oj("orchestration", "worker-show", "--dispatch", d) if d else {}
-                got = cl.walker_report(d)
+                # inbox, not check: only the session that made a Run may check it, and this tick may be
+                # another one. It also consumes nothing, so a tick killed here loses no report.
+                got = d and cl.walker_report(cl.oj("orchestration", "inbox", "--terminal", f"run:{st['run']}",
+                                                   "--limit", "100", "--full").get("messages") or [], d)
                 st["path"] = (show.get("workspace") or "").partition("::")[2] or st.get("path")
                 st["workspace"] = show.get("workspace") or st.get("workspace")
                 if not got:
@@ -541,8 +544,7 @@ class Tick:
                     late = time.time() - float(st["started_at"]) > (WALK_CAP_S if show or (not d and "workers" in listed) else 86400)
                     if show.get("stage") != "settled" and live and not late:
                         continue
-                    if d and show.get("stage") != "settled" and _orca(
-                            ["orchestration", "worker-stop", "--dispatch", d, "--json"]).returncode != 0:
+                    if d and show.get("stage") != "settled" and not self.stop_walker(st["run"], d):
                         # not proven stopped: it may still hold the database, so it keeps the machine
                         if not st.get("stop_noticed"):
                             self.notice(f"{path.parent.name}: walker {d} could not be stopped; no worker starts until it "
@@ -552,10 +554,15 @@ class Tick:
                         continue
                     got = "blocked", "BLOCKED - the walker " + ("did not finish in time" if late else "ended without a report")
                 st.update(state="exited", result=got[0], summary=got[1])
-                _write(path, st)   # the mail is read once: keep the report before posting it
+                _write(path, st)
                 self.walk_collected = True
+                self.ev(path.parent.name, "walk_ended", result=got[0], db_start=cl.restore_db())
             if st.get("state") == "exited":
                 self.report_walk(path, st)
+
+    def stop_walker(self, run: str, dispatch: str) -> bool:
+        _orca(["orchestration", "run-use", "--id", run, "--json"])   # another session's tick may have made the Run
+        return _orca(["orchestration", "worker-stop", "--dispatch", dispatch, "--json"]).returncode == 0
 
     def report_walk(self, path: Path, st: dict[str, Any]) -> None:
         cl, n, sha = coordinator_loop, st["pr_number"], st["sha"]
@@ -602,8 +609,8 @@ class Tick:
         if self.cfg.max_implement_workers < 1 or any(map(_active_worker_count, self.machine_runs())):   # wave_run hands down what the machine has left
             self.log("walk deferred: a worker or walker is live, or no worker slot is free")
             return
-        pid = int(_read(self.auto / PENDING_NAME).get("pid") or 0)
-        if pid and pid_alive(pid):   # a killed tick's closeout is still testing on the same database
+        pids = [int(_read(r.parent / "autonomy" / PENDING_NAME).get("pid") or 0) for r in self.machine_runs()]
+        if any(map(pid_alive, pids)):   # a killed tick's closeout is still testing on the same database
             self.log("walk deferred: closeout still running")
             return
         if self.cfg.budget_guard and (b := check_budget(wave_dir=self.wave_dir)).pause:
