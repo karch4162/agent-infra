@@ -21,6 +21,9 @@
 //   for a dead link, whose stored `targets` still matches the vault's; it
 //   carries `"carried": {verdict, subtype, reason, date, pr}` and is not counted
 //   against --max. A carried item needs no subagent.
+//   A dead link to a `_COMMUNITY_*` target is not counted against --max either
+//   (INNOV-519): resolve-community-links.mjs judges those, with no subagent, so
+//   every one of them is printed and the budget goes to the items a model reads.
 //   --path P (repeatable, INNOV-484) keeps only work items whose note is under
 //   folder P (`wiki/kds` and `wiki/kds/` both mean the folder; a `.md` P means that
 //   one note), before --max slices. Carried items are not filtered.
@@ -30,7 +33,7 @@
 //
 // record — merges this run's verdicts, one JSON object per line:
 //   {note, kind: "claim"|"dead-link", target?, verdict, replacement? (required
-//    for found/draft), reason,
+//    for found/draft), replacements? (1 to 3 names, required for split), reason,
 //    subtype? (required for cannot-tell), drift? ([{old, new}], required for
 //    line-drift), evidence?: {refs: ["repo/path:line"], branch, sha}}
 //   Run it after the edits are applied: each record's `blob` is the note as it is
@@ -64,7 +67,9 @@ import { scriptVault } from './lib/vault.mjs';
 const FINDINGS = 'logs/verify-findings.json';
 const VERDICTS = {
   claim: ['holds', 'superseded', 'falsified', 'cannot-tell'],
-  'dead-link': ['found', 'draft', 'none'],
+  // split and removed come from resolve-community-links.mjs: a community that
+  // split into several stubs, and one whose code left the graph (INNOV-519).
+  'dead-link': ['found', 'split', 'removed', 'draft', 'none'],
 };
 const SUBTYPES = ['line-drift', 'side-claim', 'external-claim', 'anchor-unverifiable',
   'anchor-missing', 'anchor-broken', 'anchor-untracked'];
@@ -135,6 +140,8 @@ function validate(v) {
   if (!VERDICTS[v.kind].includes(v.verdict)) bad.push(`verdict ${JSON.stringify(v.verdict)} for ${v.kind}`);
   if (typeof v.reason !== 'string' || !v.reason) bad.push('reason');
   if ((v.verdict === 'found' || v.verdict === 'draft') && !v.replacement) bad.push('replacement');
+  if (v.verdict === 'split' && !(Array.isArray(v.replacements) && v.replacements.length >= 1 && v.replacements.length <= 3 &&
+      v.replacements.every((r) => typeof r === 'string' && r))) bad.push('replacements (1 to 3 names)');
   if (v.verdict === 'cannot-tell' && !SUBTYPES.includes(v.subtype)) bad.push(`subtype ${JSON.stringify(v.subtype)}`);
   if (v.subtype === 'line-drift' && !(Array.isArray(v.drift) && v.drift.length &&
       v.drift.every((p) => p && p.old != null && p.new != null))) bad.push('drift (old→new pairs)');
@@ -162,14 +169,16 @@ function main(argv) {
       .map((p) => (p.endsWith('.md') || p.endsWith('/') ? p : `${p}/`));
     const inPath = (note) => !paths.length || paths.some((p) => (p.endsWith('/') ? note.startsWith(p) : note === p));
     const work = [], carried = [];
+    let counted = 0;
+    const scripted = (item) => item.kind === 'dead-link' && String(item.target).startsWith('_COMMUNITY_');
     for (const item of queue) {
       const r = byKey.get(keyOf(item));
       const fresh = r && r.blob === blobOf(vault, item.note) && (now - Date.parse(r.date)) / 864e5 <= ttl &&
         (item.kind !== 'dead-link' || r.targets === targets);
       if (fresh) carried.push({ ...item, carried: { verdict: r.verdict, subtype: r.subtype, reason: r.reason, date: r.date, pr: r.pr } });
-      else if (inPath(item.note)) work.push(item);
+      else if (inPath(item.note) && (scripted(item) || counted++ < max)) work.push(item);
     }
-    for (const f of [...work.slice(0, max), ...carried]) console.log(JSON.stringify(f));
+    for (const f of [...work, ...carried]) console.log(JSON.stringify(f));
     return;
   }
 
@@ -194,7 +203,8 @@ function main(argv) {
   for (const v of fresh) {
     out.set(keyOf(v), {
       note: v.note, kind: v.kind, ...(v.target ? { target: v.target } : {}),
-      verdict: v.verdict, ...(v.replacement ? { replacement: v.replacement } : {}), reason: v.reason,
+      verdict: v.verdict, ...(v.replacement ? { replacement: v.replacement } : {}),
+      ...(v.replacements ? { replacements: v.replacements } : {}), reason: v.reason,
       ...(v.subtype ? { subtype: v.subtype } : {}), ...(v.drift ? { drift: v.drift } : {}),
       evidence: v.evidence || null, blob: blobOf(vault, v.note), ...(v.kind === 'dead-link' ? { targets } : {}), date, pr,
     });
