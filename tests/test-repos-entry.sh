@@ -105,6 +105,15 @@ add --add-entry web --root "$REPO" --scope src
 assert_eq "add/cache-needs-gitignore" "0:absent" "$ST:$([[ -e "$VAULT/repos.local.json" ]] && echo present || echo absent)"
 printf 'repos.local.json\n' >"$VAULT/.gitignore"
 
+# 6b. The entry is in but the cache cannot be written: say ADDED, never "not changed".
+reset
+mkdir "$VAULT/repos.local.json"
+add --add-entry web --root "$REPO" --scope src
+assert_eq "add/cache-write-fails-exit" "0" "$ST"
+assert_contains "add/cache-write-fails-still-added" "$OUT" "REPOS-ENTRY: ADDED web"
+assert_contains "add/cache-write-fails-reported" "$OUT" "repos.local.json not written"
+rmdir "$VAULT/repos.local.json"
+
 echo "--- B. --add-entry on an already-listed repo ---"
 
 # 7. Listed and matching: byte-identical.

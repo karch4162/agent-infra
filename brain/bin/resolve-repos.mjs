@@ -320,7 +320,9 @@ export function addEntry(vault, name, { root, scopes = [], branch } = {}) {
     try {
       execFileSync('git', ['-C', vault, 'check-ignore', '-q', 'repos.local.json'], { timeout: 5000, stdio: 'ignore' });
     } catch { return ['  repos.local.json not written: the vault .gitignore does not cover it (/brain:doctor check 9)']; }
-    writeCache(vault, { ...readJson(join(vault, 'repos.local.json')), [name]: resolve(top, subPath) });
+    // repos.json may already be written: a failure here is reported, never thrown as a refusal.
+    try { writeCache(vault, { ...readJson(join(vault, 'repos.local.json')), [name]: resolve(top, subPath) }); }
+    catch (e) { return [`  repos.local.json not written: ${e.message}`]; }
     return [];
   };
 
