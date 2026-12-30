@@ -30,6 +30,7 @@ CONSOLIDATE="$REPO_ROOT/brain/bin/consolidate.mjs"
 # The script resolves the vault from these before cwd; an ambient BRAIN_ROOT
 # would point every case at the developer's real vault.
 unset BRAIN_ROOT CLAUDE_PROJECT_DIR
+cd /  # outside this checkout, whose own vault binding beats BRAIN_ROOT (INNOV-516)
 
 PASSED=0
 FAILED=0

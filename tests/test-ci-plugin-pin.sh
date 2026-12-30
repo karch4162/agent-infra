@@ -23,6 +23,7 @@ unset BRAIN_ROOT CLAUDE_PROJECT_DIR  # never the real vault; see test-suite-isol
 
 TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$TEST_DIR/.." && pwd)"
+cd /  # outside this checkout, whose own vault binding beats BRAIN_ROOT (INNOV-516)
 PIN="$REPO_ROOT/brain/bin/ci-plugin-pin.sh"
 WF_PIN="$REPO_ROOT/brain/templates/github/workflows/brain-plugin-pin.yml"
 WF_MIR="$REPO_ROOT/brain/templates/github/workflows/brain-mirrors.yml"

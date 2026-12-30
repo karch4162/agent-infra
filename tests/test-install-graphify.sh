@@ -3,8 +3,8 @@
 # sha256 before uv ever sees it (INNOV-358). uv is stubbed, so nothing installs.
 set -u
 unset BRAIN_ROOT CLAUDE_PROJECT_DIR
-cd "$(dirname "${BASH_SOURCE[0]}")/.."
-ROOT=$PWD
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd /  # outside this checkout, whose own vault binding beats BRAIN_ROOT (INNOV-516)
 SCRIPT=$ROOT/brain/bin/install-graphify.sh
 
 fail=0

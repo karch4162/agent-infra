@@ -25,6 +25,7 @@ unset BRAIN_ROOT CLAUDE_PROJECT_DIR CLAUDE_CODE_SESSION_ID BRAIN_SESSION_ID  # n
 
 TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$TEST_DIR/.." && pwd)"
+cd /  # outside this checkout, whose own vault binding beats BRAIN_ROOT (INNOV-516)
 BIN="$REPO_ROOT/brain/bin"
 COMMIT="$BIN/vault-commit.sh"
 GOV="$BIN/check-governance.mjs"

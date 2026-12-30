@@ -5,9 +5,10 @@
 # away from the one /brain:init and /brain:doctor install.
 set -u
 unset BRAIN_ROOT CLAUDE_PROJECT_DIR  # never the real vault; see test-suite-isolation.sh
-cd "$(dirname "${BASH_SOURCE[0]}")/.."
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd /  # outside this checkout, whose own vault binding beats BRAIN_ROOT (INNOV-516)
 
-WF=.github/workflows/graphify-smoke.yml
+WF=$ROOT/.github/workflows/graphify-smoke.yml
 fail=0
 ok()  { echo "ok   $1"; }
 bad() { echo "FAIL $1"; fail=1; }
@@ -35,7 +36,7 @@ fi
 
 # The pin lives once, in install-graphify.sh (INNOV-358). The workflow and the
 # skills must install through it, so the run proves the version users get.
-pin=$(tr -d '\r' < brain/bin/install-graphify.sh | sed -n 's/^GRAPHIFY_VERSION=//p')
+pin=$(tr -d '\r' < "$ROOT"/brain/bin/install-graphify.sh | sed -n 's/^GRAPHIFY_VERSION=//p')
 if [ -n "$pin" ] && printf '%s\n' "$wf" | grep -q "GRAPHIFY_VERSION: '$pin'"; then
   ok "version check expects $pin"
 else
@@ -48,7 +49,7 @@ else
   bad "workflow must run 'bash brain/bin/install-graphify.sh' and never install graphifyy directly"
 fi
 for f in brain/skills/init/SKILL.md brain/skills/doctor/SKILL.md brain/README.md; do
-  t=$(tr -d '\r' < "$f")
+  t=$(tr -d '\r' < "$ROOT/$f")
   if printf '%s\n' "$t" | grep -q 'install-graphify.sh' && ! printf '%s\n' "$t" | grep -q 'graphifyy=='; then
     ok "$f installs through install-graphify.sh"
   else

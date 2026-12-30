@@ -151,6 +151,98 @@ test('a binding whose vault is not registered fails instead of falling back to B
   assert.match(r.out, /not-registered/);
 });
 
+// INNOV-516: the bundled scripts use resolveVault's order too, so a save run from a
+// bound project cannot land in the vault a machine-wide BRAIN_ROOT names.
+function runScript(f, cwd, name, args = [], env = {}) {
+  const r = spawnSync(bash, [join(root, 'brain/bin', name).replace(/\\/g, '/'), ...args], { cwd, encoding: 'utf8',
+    env: { ...process.env, BRAIN_HOME: f.home, BRAIN_ROOT: '', REPOS_DIR: '', CLAUDE_PROJECT_DIR: '', CLAUDE_CODE_SESSION_ID: '',
+      BRAIN_SESSION_ID: 'save-516', GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@example.invalid', ...env } });
+  return { exit: r.status, out: r.stdout, err: r.stderr, warned: r.stderr.split(/\r?\n/).filter(l => l.startsWith('VAULT: binding ')) };
+}
+const snapshot = vault => [git(vault, 'symbolic-ref', 'HEAD'), git(vault, 'for-each-ref'), git(vault, 'status', '--porcelain', '--ignored')].join('\n');
+
+test('the save flow writes to the bound vault, never the one BRAIN_ROOT names (INNOV-516)', t => {
+  const { f, other, bound } = boundProject(t);
+  const env = { BRAIN_ROOT: other };
+  // Something vault-commit.sh would happily commit if it were pointed at B.
+  mkdirSync(join(other, 'logs')); writeFileSync(join(other, 'logs/stray.md'), 'stray\n');
+  const before = snapshot(other);
+
+  const start = runScript(f, f.project, 'session.sh', ['--start', 'save'], env);
+  assert.equal(start.exit, 0, start.err);
+  assert.match(start.out, /^SESSION: OK/, 'the VAULT: line must not displace the verdict on stdout');
+  assert.equal(start.warned.length, 1, start.err);
+  assert.ok(existsSync(join(bound, '.brain/session.json')), 'session registered in A');
+
+  mkdirSync(join(bound, 'logs')); writeFileSync(join(bound, 'logs/mine.md'), 'mine\n');
+  const pin = runScript(f, f.project, 'session.sh', ['--print-pin'], env).out.match(/^ {2}pin: (.+)$/m)[1].trim();
+  const commit = runScript(f, f.project, 'vault-commit.sh', ['-m', 'save: test', '--pin', pin], env);
+  assert.equal(commit.exit, 0, commit.err);
+  assert.equal(commit.warned.length, 1, 'children inherit the resolved vault and stay quiet: ' + commit.err);
+  assert.match(git(bound, 'show', '--name-only', '--format=', 'HEAD'), /logs\/mine\.md/);
+  assert.equal(snapshot(other), before, 'B is untouched');
+});
+
+test('scripts honour BRAIN_ROOT from an unbound directory and at a session worktree of the bound vault (INNOV-516)', t => {
+  const { f, other, bound } = boundProject(t);
+  const loose = join(f.dir, 'loose'); mkdirSync(loose);
+  const a = runScript(f, loose, 'session.sh', ['--start', 'save'], { BRAIN_ROOT: other });
+  assert.equal(a.exit, 0, a.err);
+  assert.equal(a.warned.length, 0);
+  assert.ok(existsSync(join(other, '.brain/session.json')));
+  // From inside a vault with no binding and no BRAIN_ROOT, the vault is the cwd.
+  assert.match(runScript(f, other, 'session.sh', ['--status']).out, /^SESSION: OK/);
+
+  const s = f.run('session', 'start', '--session', 'kept-516');
+  assert.equal(s.exit, 0, JSON.stringify(s));
+  writeFileSync(join(s.path, 'wiki/in-session.md'), 'x\n');
+  const kept = runScript(f, f.project, 'changed-wiki-notes.sh', [], { BRAIN_ROOT: s.path });
+  assert.equal(kept.warned.length, 0, kept.err);
+  assert.match(kept.out, /wiki\/in-session\.md/);
+  assert.equal(existsSync(join(bound, 'wiki/in-session.md')), false);
+});
+
+test('an unresolvable binding stops every save script in its own verdict, CRLF config included (INNOV-516)', t => {
+  const { f, other } = boundProject(t);
+  writeFileSync(join(f.project, '.brain/config.json'), '{"version":1,\r\n"vault":"not-registered"}\r\n');
+  const before = snapshot(other);
+  const env = { BRAIN_ROOT: other };
+  const expect = { 'session.sh': [['--start', 'save'], 1, /^SESSION: REFUSED - .*not-registered/], 'check-freshness.sh': [[], 1, /^FRESHNESS: BLOCKED - .*not-registered/],
+    'write-hot.sh': [['--pin'], 1, /^HOT-WRITE: REFUSED - .*not-registered/], 'vault-commit.sh': [['-m', 'x'], 1, /^VAULT-COMMIT: REFUSED - .*not-registered/],
+    'land-save.sh': [[], 0, /^LAND: SKIPPED - .*not-registered/], 'reap-branches.sh': [[], 1, /^REAP: REFUSED - .*not-registered/] };
+  for (const [name, [args, exit, first]] of Object.entries(expect)) {
+    const r = runScript(f, f.project, name, args, env);
+    assert.equal(r.exit, exit, `${name}: ${r.out}${r.err}`);
+    assert.match(name === 'land-save.sh' ? r.out : r.err, first, name);
+  }
+  assert.equal(snapshot(other), before, 'B is untouched');
+});
+
+test('an overridden BRAIN_ROOT takes its REPOS_DIR with it, for .mjs scripts too (INNOV-516)', t => {
+  const { f, other, bound } = boundProject(t);
+  const repos = join(f.dir, 'repos'); mkdirSync(repos);
+  assert.equal(f.run('init', '--vault', f.source, '--repos-dir', repos).exit, 0);
+  const lib = pathToFileURL(join(root, 'brain/bin/lib/vault.mjs')).href;
+  const probe = env => {
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', `import { scriptVault } from ${JSON.stringify(lib)}; console.log(JSON.stringify([scriptVault(), process.env.REPOS_DIR]))`],
+      { cwd: f.project, encoding: 'utf8', env: { ...process.env, BRAIN_HOME: f.home, CLAUDE_PROJECT_DIR: '', ...env } });
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout);
+  };
+  const [vault, dir] = probe({ BRAIN_ROOT: other, REPOS_DIR: other });
+  assert.equal(canon(vault), bound); assert.equal(canon(dir), canon(repos));
+  // control: BRAIN_ROOT already at the bound vault, so the caller's own REPOS_DIR stands
+  assert.deepEqual(probe({ BRAIN_ROOT: bound, REPOS_DIR: other }), [bound, other]);
+});
+
+test('no bundled script resolves the vault around lib/vault (INNOV-516)', () => {
+  const direct = /BRAIN_ROOT:-\$\{?(CLAUDE_PROJECT_DIR|PWD)|process\.env\.BRAIN_ROOT \|\|/;
+  assert.match('VAULT="${BRAIN_ROOT:-${CLAUDE_PROJECT_DIR:-$PWD}}"', direct); // the shapes it must catch
+  assert.match('process.env.BRAIN_ROOT || process.cwd()', direct);
+  const bin = join(root, 'brain/bin');
+  assert.deepEqual(readdirSync(bin).filter(n => /\.(sh|mjs)$/.test(n) && direct.test(readFileSync(join(bin, n), 'utf8'))), []);
+});
+
 test('sync advances clean snapshots and preserves dirty or diverged work', t => {
   const f = fixture(t); const a = f.run('init', '--vault', pathToFileURL(f.remote).href);
   assert.equal(a.exit, 0, JSON.stringify(a));

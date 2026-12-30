@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -eu
 unset BRAIN_ROOT CLAUDE_PROJECT_DIR  # never the real vault; see test-suite-isolation.sh
-cd "$(dirname "${BASH_SOURCE[0]}")/.."
-node tools/generate-host-manifests.mjs --check
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd /  # outside this checkout, whose own vault binding beats BRAIN_ROOT (INNOV-516)
+node "$ROOT"/tools/generate-host-manifests.mjs --check
