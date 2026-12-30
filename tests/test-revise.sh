@@ -40,7 +40,6 @@ check() { # check <name> <cond-exit> <detail>
 
 VAULT="$TMPROOT/vault"
 mkdir -p "$VAULT/wiki/_drafts" "$VAULT/logs"
-TODAY="$(date +%F)"
 # mk <path> <crlf:0|1>  — stdin (LF) → file, CRLF when asked
 mk() { node -e 'const [f,c]=process.argv.slice(1);let t=require("fs").readFileSync(0,"utf8");
   if(c==="1")t=t.replace(/\n/g,"\r\n");require("fs").writeFileSync(f,t)' "$1" "$2"; }
@@ -281,11 +280,28 @@ rv apply "$TMPROOT/e.jsonl"; rc=$?
 check "ref/back-at-sha-applies" "$([[ $rc -eq 0 ]] && grep -q 'lib/b.ts:64-72' "$VAULT/wiki/range.md"; echo $?)" "out: [$(cat "$TMPROOT/out.txt")]"
 
 # --- 4. bump -------------------------------------------------------------------
+# bump reads the clock itself, so the suite can cross midnight around it: take the
+# date on both sides of the call and accept either (INNOV-513).
+DAY0="$(date +%F)"
 rv bump wiki/drift.md wiki/moved.md; rc=$?
+DAY1="$(date +%F)"
 check "bump/runs" "$([[ $rc -eq 0 && "$(grep -c '^BUMPED' "$TMPROOT/out.txt")" == 2 ]]; echo $?)" "out: [$(cat "$TMPROOT/out.txt")]"
-node -e 'const [f,d]=process.argv.slice(1);let t=require("fs").readFileSync(f,"utf8");
-  process.stdout.write(t.replace("last_verified: "+d,"last_verified: 2020-01-01"))' "$VAULT/wiki/drift.md" "$TODAY" >"$TMPROOT/drift.unbumped"
-check "bump/crlf-comment-only-date" "$(cmp -s "$TMPROOT/drift.unbumped" "$TMPROOT/drift.expected" && grep -q "^last_verified: $TODAY  # checked by hand"$'\r'"\$" "$VAULT/wiki/drift.md"; echo $?)" "file: [$(od -c "$VAULT/wiki/drift.md" | head -8)]"
+# drift.md is byte-identical to drift.expected (CRLF, comment) except for one of these dates
+bumped_to() { # bumped_to <day>...
+  local d
+  for d in "$@"; do
+    node -e 'const [f,d]=process.argv.slice(1);let t=require("fs").readFileSync(f,"utf8");
+      process.stdout.write(t.replace("last_verified: "+d,"last_verified: 2020-01-01"))' "$VAULT/wiki/drift.md" "$d" >"$TMPROOT/drift.unbumped"
+    cmp -s "$TMPROOT/drift.unbumped" "$TMPROOT/drift.expected" \
+      && grep -q "^last_verified: $d " "$VAULT/wiki/drift.md" && return 0
+  done
+  return 1
+}
+check "bump/crlf-comment-only-date" "$(bumped_to "$DAY0" "$DAY1"; echo $?)" "want: $DAY0 or $DAY1; file: [$(od -c "$VAULT/wiki/drift.md" | head -8)]"
+# Controls: the written date may be either side of midnight, and no other date passes.
+WROTE="$(sed -n 's/^last_verified: \([0-9-]*\).*/\1/p' "$VAULT/wiki/drift.md")"
+check "bump/midnight-either-side" "$(bumped_to "$WROTE" 1999-12-31 && bumped_to 1999-12-31 "$WROTE"; echo $?)" "wrote: [$WROTE]"
+check "bump/wrong-date-fails" "$(! bumped_to 1999-12-30 1999-12-31; echo $?)" "wrote: [$WROTE]"
 check "bump/low-to-medium" "$(grep -q '^confidence: medium$' "$VAULT/wiki/moved.md" && grep -q 'confidence low → medium' "$TMPROOT/out.txt"; echo $?)" "file: [$(cat "$VAULT/wiki/moved.md")]"
 rv bump wiki/gone.md wiki/_drafts/dr.md; rc=$?
 check "bump/refuses-status-and-draft" "$([[ $rc -ne 0 && "$(grep -c '^REFUSED' "$TMPROOT/out.txt")" == 2 ]] && grep -q 'last_verified: 2020-01-01' "$VAULT/wiki/gone.md" "$VAULT/wiki/_drafts/dr.md"; echo $?)" "out: [$(cat "$TMPROOT/out.txt")]"
