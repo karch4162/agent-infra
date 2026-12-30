@@ -622,23 +622,11 @@ def orca_worker_state(st: dict[str, Any], run_dir: Path, orca: OrcaFn | None = N
 
 
 
-def walker_live(st: dict[str, Any], orca: OrcaFn | None = None) -> bool:
-    """A walker the tick started (INNOV-515) is live until its Orca dispatch settles. If Orca
-    cannot be asked it counts as alive; the tick that collects it ends the wait."""
-    if not st.get("dispatch"):
-        return True
-    p = (orca or _orca)(["orchestration", "worker-show", "--dispatch", st["dispatch"], "--json"])
-    try:
-        return json.loads(p.stdout[p.stdout.index("{"):])["result"].get("stage") != "settled"
-    except (ValueError, KeyError, TypeError, AttributeError):
-        return True
-
-
 def run_alive(st: dict[str, Any], run_dir: Path, orca: OrcaFn | None = None) -> bool:
     """Is this run's worker live? A direct worker while its PID is; an Orca worker (no PID)
     until it writes summary.md or its terminal closes. Every live-worker count goes through here."""
-    if st.get("walker"):
-        return walker_live(st, orca)
+    if st.get("walker"):   # INNOV-515: holds the machine until its repo's tick has restored the database
+        return True        # and moved it out of "running"; a settled dispatch alone frees nothing
     if st.get("runtime") == "orca":
         return orca_worker_state(st, run_dir, orca)[0]
     return pid_alive(int(st.get("pid") or 0))

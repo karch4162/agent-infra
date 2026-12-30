@@ -861,7 +861,8 @@ class TickWalksHeldPrs(unittest.TestCase):
         self.started, self.comments, self.calls = [], [], []
         self.mail = {}             # dispatch -> (outcome, body): the walker's worker_done, once sent
         self.show = {"stage": "input_accepted", "liveness": "live", "workspace": "r1::/wt/walk"}
-        self.comment_rc = self.stop_rc = 0
+        self.comment_rc = self.stop_rc = self.db_rc = 0
+        self.at_restore = []       # the walker's state while the database was being restored
         self.orca_up = True
         # fail closed: nothing here may reach the real gh, orca, git or bash
         for target in (mock.patch.dict(os.environ, {"WAVE_CONTROL_DIR": str(self.control)}),
@@ -881,7 +882,7 @@ class TickWalksHeldPrs(unittest.TestCase):
             self.addCleanup(target.stop)
 
     def fake_alive(self, st, d, orca=None):
-        return not st.get("walker") or self.show.get("stage") != "settled"
+        return True   # a worker's PID; the walker rule itself is WalkerLiveness
 
     def held(self, name, pr, **kw):
         d = self.wave / "runs" / name
@@ -900,7 +901,9 @@ class TickWalksHeldPrs(unittest.TestCase):
     def fake_run(self, args, **kw):   # walk.sh's DRY_RUN prompt and db:start are all that runs here
         self.calls.append(args)
         if args == "npm run db:start":
-            return subprocess.CompletedProcess(args, 0, "", "")
+            p = self.wave / "runs" / f"walk-1-{self.prs[1]['headRefOid'][:7]}" / "status.json"
+            self.at_restore.append(json.loads(p.read_text(encoding="utf-8"))["state"])
+            return subprocess.CompletedProcess(args, self.db_rc, "", "")
         self.assertEqual(args[0], "bash")
         return subprocess.CompletedProcess(args, 0, "WALK PROMPT\n" + kw["input"], "")
 
@@ -975,7 +978,13 @@ class TickWalksHeldPrs(unittest.TestCase):
         self.assertEqual(self.st()["state"], "done_held")   # information only: the hold stands
         self.assertFalse([c for c in self.calls if "merge" in c])
         self.assertEqual(self.held_md(), "")
-        self.assertEqual(self.calls.count("npm run db:start"), 1)   # the walker reset the shared database
+        self.assertEqual(self.at_restore, ["running"])   # once, and before anything else is let back in
+
+    def test_a_database_that_does_not_come_back_is_noticed(self):
+        self.tick()
+        self.finish("OK: /admin/users")
+        self.db_rc = 1
+        self.assertIn("db:start failed", self.tick().report["notices"][0])
 
     def test_a_new_head_is_walked_again(self):
         self.tick()
@@ -1162,16 +1171,18 @@ class TickWalksHeldPrs(unittest.TestCase):
 
 
 class WalkerLiveness(unittest.TestCase):
-    def test_a_walker_is_live_until_its_dispatch_settles(self):
-        # not summary.md, which walk.sh has it write before worker_done, nor a terminal it may not have
+    def test_a_walker_is_live_until_its_tick_collects_it(self):
+        # not until its dispatch settles: the repo ticked first would use a database nobody restored yet
         import worker_runtime
+        settled = lambda args: subprocess.CompletedProcess(args, 0, '{"result":{"stage":"settled","terminals":[]}}', "")
         with tempfile.TemporaryDirectory() as td:
-            (Path(td) / "summary.md").write_text("DONE", encoding="utf-8")
-            st = {"runtime": "orca", "walker": True, "dispatch": "ctx_1"}
-            for rc, out, live in ((0, '{"result":{"stage":"input_accepted"}}', True), (1, "", True),
-                                  (0, '{"result":{"stage":"settled"}}', False)):
-                orca = lambda args: subprocess.CompletedProcess(args, rc, out, "")
-                self.assertEqual(worker_runtime.run_alive(st, Path(td), orca), live, out)
+            run = Path(td) / "walk-1-aaaaaaa"
+            run.mkdir()
+            (run / "summary.md").write_text("DONE", encoding="utf-8")   # walk.sh has it write this before it reports
+            for state, live in (("running", 1), ("exited", 0)):
+                (run / "status.json").write_text(json.dumps(
+                    {"runtime": "orca", "walker": True, "dispatch": "ctx_1", "state": state}), encoding="utf-8")
+                self.assertEqual(backlog_watch._active_worker_count(Path(td), settled), live)
 
 
 class CloseoutSurvivesTickDeath(unittest.TestCase):

@@ -99,8 +99,9 @@ information only: the run stays `done_held` and nothing merges because of it.
   The verdicts therefore appear one firing after the walk ends (or on the next `--loop` pass).
 - One walker at a time. It starts only when no worker or walker is live in this repo or any repo
   the control folder lists, a worker slot is free, and neither `STOP` nor the budget pause is on.
-  While it runs it takes a worker slot, and no tick on the machine starts a worker or a closeout
-  (they share the local database). The tick that collects a walk spawns first and walks the next PR only if nothing started.
+  Until its repo's tick collects it, it takes a worker slot, and no tick on the machine starts a worker or a closeout
+  (they share the local database). That tick runs `npm run db:start`, spawns first,
+  and walks the next PR only if nothing started.
 - The walker always runs as an Orca worker, whatever `WAVE_RUNTIME` says, in a new worktree at the PR's head.
   With Orca unreachable nothing starts: one notice per head, and every tick tries again.
 - A walker that is blocked, ends without a report, or runs past 2 hours (it is stopped first) counts as

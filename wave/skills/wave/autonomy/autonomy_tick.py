@@ -553,10 +553,12 @@ class Tick:
                             _write(path, st)
                         continue
                     got = "blocked", "BLOCKED - the walker " + ("did not finish in time" if late else "ended without a report")
+                # restored first: "exited" is what lets any repo's workers and closeout back in
+                if not cl.restore_db():
+                    self.notice(f"{path.parent.name}: npm run db:start failed after the walk; check the local database")
                 st.update(state="exited", result=got[0], summary=got[1])
                 _write(path, st)
                 self.walk_collected = True
-                self.ev(path.parent.name, "walk_ended", result=got[0], db_start=cl.restore_db())
             if st.get("state") == "exited":
                 self.report_walk(path, st)
 
