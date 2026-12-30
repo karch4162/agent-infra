@@ -554,7 +554,7 @@ STATUS=$?
 assert_eq "gitignore/zero-markers-exit-1" "1" "$STATUS" "$(evidence)"
 assert_prefix "gitignore/zero-markers-verdict" "GITIGNORE: INCOMPLETE" "$(first_line "$BOX/err.txt")" "$(evidence)"
 
-# --- 25. the real template defines exactly 7 required entries ------------
+# --- 25. the real template defines exactly 8 required entries ------------
 # The positive control for case 24: the shipped markers are present and parse.
 assert_eq "gitignore/template-has-8-markers" "8" \
   "$(grep -c '^# doctor:required ' "$GI_TEMPLATE")" \
