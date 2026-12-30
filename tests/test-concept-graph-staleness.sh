@@ -310,7 +310,7 @@ done
 # proving case 1's assertion is what catches the regression (non-vacuous).
 echo "--- 12. negative control ---"
 MUTDIR="$TMPROOT/mutant-bin"
-mkdir -p "$MUTDIR"
+mkdir -p "$MUTDIR/lib"; printf '. "%s"\n' "$REPO_ROOT/brain/bin/lib/vault.sh" >"$MUTDIR/lib/vault.sh"
 cp "$CWN" "$MUTDIR/changed-wiki-notes.sh"
 sed 's/ --since "$LAST"//' "$GUARD" >"$MUTDIR/check-concept-graph.sh"
 if grep -q -- '--since "$LAST"' "$MUTDIR/check-concept-graph.sh"; then
@@ -337,7 +337,7 @@ assert_eq "negative-control/real-guard-still-STALE-on-same-fixture" "1" "$STATUS
 # check 7's recorded incident). A broken measurement must not read as green.
 echo "--- 13. missing changed-wiki-notes.sh ---"
 LONEDIR="$TMPROOT/lone-bin"
-mkdir -p "$LONEDIR"
+mkdir -p "$LONEDIR/lib"; printf '. "%s"\n' "$REPO_ROOT/brain/bin/lib/vault.sh" >"$LONEDIR/lib/vault.sh"
 cp "$GUARD" "$LONEDIR/check-concept-graph.sh"
 new_vault
 add_notes "$VAULT" prior 30
@@ -459,7 +459,7 @@ fi
 # NEGATIVE CONTROL: a guard that drops the --deleted stream is the INNOV-292 bug;
 # on the deletion-only fixture it must go green, proving the case above can fail.
 DELMUT="$TMPROOT/deleted-mutant-bin"
-mkdir -p "$DELMUT"
+mkdir -p "$DELMUT/lib"; printf '. "%s"\n' "$REPO_ROOT/brain/bin/lib/vault.sh" >"$DELMUT/lib/vault.sh"
 cp "$CWN" "$DELMUT/changed-wiki-notes.sh"
 sed 's/^DELETED_LIST=.*/DELETED_LIST=""/' "$GUARD" >"$DELMUT/check-concept-graph.sh"
 if cmp -s "$GUARD" "$DELMUT/check-concept-graph.sh"; then
@@ -490,7 +490,7 @@ fi
 # NEGATIVE CONTROL (INNOV-351): a guard that never counts deletions for the
 # remedy sends a deletion to --update, where the phantom nodes survive.
 RMUT="$TMPROOT/remedy-mutant-bin"
-mkdir -p "$RMUT"
+mkdir -p "$RMUT/lib"; printf '. "%s"\n' "$REPO_ROOT/brain/bin/lib/vault.sh" >"$RMUT/lib/vault.sh"
 cp "$CWN" "$RMUT/changed-wiki-notes.sh"
 sed 's/^D=.*/D=0/' "$GUARD" >"$RMUT/check-concept-graph.sh"
 if cmp -s "$GUARD" "$RMUT/check-concept-graph.sh"; then
@@ -600,7 +600,7 @@ assert_contains "no-save/says-so" "no prior save" "$(first_line "$BOX/err.txt")"
 # NEGATIVE CONTROL: measuring M up to HEAD instead of the save commit reports
 # today's number twice — the compounding disappears.
 MMUT="$TMPROOT/m-mutant-bin"
-mkdir -p "$MMUT"
+mkdir -p "$MMUT/lib"; printf '. "%s"\n' "$REPO_ROOT/brain/bin/lib/vault.sh" >"$MMUT/lib/vault.sh"
 cp "$CWN" "$MMUT/changed-wiki-notes.sh"
 sed 's/^SAVE=.*/SAVE="$(git -C "$VAULT" rev-parse HEAD)"/' "$GUARD" >"$MMUT/check-concept-graph.sh"
 if cmp -s "$GUARD" "$MMUT/check-concept-graph.sh"; then

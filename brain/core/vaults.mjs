@@ -54,9 +54,8 @@ function projectBinding(project) {
   return legacy?.BRAIN_ROOT ? { path: legacy.BRAIN_ROOT, reposDir: legacy.REPOS_DIR, legacy: true } : null;
 }
 function sameVault(a, b) {
-  if (a.path && b.path && resolve(a.path) === resolve(b.path)) return true; // no Git needed to tell
   try { return (a.identity || identityForPath(resolve(a.path))) === (b.identity || identityForPath(resolve(b.path))); }
-  catch { return false; }
+  catch { return resolve(a.path) === resolve(b.path); } // not a Git checkout: only the path can tell
 }
 // INNOV-462: --vault > project binding > BRAIN_ROOT > nothing. A machine-wide BRAIN_ROOT
 // is the default for unbound projects, not an override of a project's own binding. It
@@ -69,38 +68,39 @@ function selectVault(options) {
   const lookup = requested => existsSync(requested) ? { path: requested }
     : registry.vaults.find(v => v.id === requested || v.name === requested || v.remote === requested);
   const env = process.env.BRAIN_ROOT;
-  let record;
+  let record, kept = false;
   if (options.vault) record = lookup(options.vault);
   else if (binding) {
     const bound = registry.vaults.find(v => v.id === binding.vault) || (binding.path ? binding : null);
     // Never fall through to BRAIN_ROOT here: that is the wrong-vault write this guards.
     if (!bound) throw new Error(`This project is bound to vault ${binding.vault}, which is not in ${join(home(), 'registry.json')}. Re-run brain init --vault <URL-or-local-path>.`);
     const fromEnv = env && lookup(env);
-    if (fromEnv && sameVault(fromEnv, bound)) record = fromEnv;
+    if (fromEnv && sameVault(fromEnv, bound)) { record = { ...fromEnv, reposDir: bound.reposDir || fromEnv.reposDir }; kept = true; }
     else {
       if (env) process.stderr.write(`VAULT: binding ${bound.name || basename(resolve(bound.path))} overrides BRAIN_ROOT=${env}\n`);
       record = bound;
     }
   }
   else if (env) record = lookup(env);
-  return { record, binding };
+  // REPOS_DIR belongs with BRAIN_ROOT: once the binding overrides one, the other is a different vault's.
+  return { record, binding, kept, reposDir: record?.reposDir || binding?.reposDir || (binding && env && !kept && !options.vault ? undefined : process.env.REPOS_DIR) };
 }
-function openVault({ record, binding }) {
+function openVault({ record, reposDir }) {
   if (!record) throw new Error('No vault binding. Run brain init --vault <URL-or-local-path>.');
   const path = assertVault(record.path);
   if (record.identity && identityForPath(path) !== record.identity) throw new Error('Vault remote changed since registration; re-register the intended vault.');
-  return { ...record, path, id: record.id || digest(identityForPath(path)), reposDir: record.reposDir || binding?.reposDir || process.env.REPOS_DIR };
+  return { ...record, path, id: record.id || digest(identityForPath(path)), reposDir };
 }
 export function resolveVault(options = {}) { return openVault(selectVault(options)); }
-// INNOV-516: the same answer for the bundled scripts (bin/lib/vault.mjs). Null means
-// their env stands: the cwd's project is unbound, or BRAIN_ROOT already is a checkout
-// of the bound vault. Those cases skip assertVault, because the doctor scripts must
+// INNOV-516: the same answer for the bundled scripts (bin/lib/vault.mjs). Null: the
+// cwd's project is unbound and their env stands. No path: BRAIN_ROOT stands, being a
+// checkout of the bound vault. Both skip assertVault, because the doctor scripts must
 // still run on a vault that lacks the files it demands.
 export function boundVault() {
   const project = process.cwd();
   if (!projectBinding(project)) return null;
   const selected = selectVault({ project });
-  return selected.record.path === process.env.BRAIN_ROOT ? null : openVault(selected);
+  return selected.kept ? { reposDir: selected.reposDir } : openVault(selected);
 }
 export function initVault(options) {
   const requested = options.vault;

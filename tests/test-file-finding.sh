@@ -253,7 +253,7 @@ grep -q 'does \*\*not\*\* name `file-finding.sh`' "$REPO_ROOT/brain/skills/init/
 # Each NEW line records the queuing plugin's version; a repeat keeps the first.
 echo "--- 10. plugin version stamp ---"
 plugin_copy() { # dir version-or-empty [crlf] -> a copy of the script under dir/bin
-  mkdir -p "$1/bin"
+  mkdir -p "$1/bin/lib"; printf '. "%s"\n' "$REPO_ROOT/brain/bin/lib/vault.sh" >"$1/bin/lib/vault.sh"
   cp "$SCRIPT" "$1/bin/file-finding.sh"
   [[ -n "$2" ]] || return 0
   mkdir -p "$1/.claude-plugin"

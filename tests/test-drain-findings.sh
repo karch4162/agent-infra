@@ -203,6 +203,8 @@ assert_eq "export/no-queue-empty-bundle" "0:0" "$STATUS:$(q 'o.findings.length')
 echo "--- 7. negative control ---"
 new_vault "$JIRA"
 line aaa111 mis-scoped-graph 0.24.2 >"$QUEUE"
+LIB="$(cygpath -m "$REPO_ROOT" 2>/dev/null || echo "$REPO_ROOT")/brain/bin/lib/vault.mjs"
+mkdir -p "$TMPROOT/lib"; echo "export * from 'file:///${LIB#/}';" >"$TMPROOT/lib/vault.mjs"
 sed -e "s/\[\.\.\.LABELS, f\.fingerprint\]/[f.fingerprint]/" -e "/Plugin version: \${v(f.plugin_version)}\`,/d" "$DF" >"$TMPROOT/broken.mjs"
 BRAIN_ROOT="$VAULT" node "$TMPROOT/broken.mjs" plan >"$TMPROOT/out.json" 2>/dev/null
 assert_eq "negative/labels-would-be-caught" "false" "$(q "o.actions[0].labels.includes('brain-plugin')")"

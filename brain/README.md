@@ -237,7 +237,8 @@ Once layer 1 is in place, a vault currently running "protected `main` + required
 - Node (for the `bin/*.mjs` scripts and the hook), Bash (for `sync-graph.sh`), git.
   `sync-graph.sh` shells out to Node twice — `label-guard.mjs` before the report copy
   and `build-community-notes.mjs` after it — so with no Node the graph still mirrors
-  but the vault-side report is deliberately left untouched.
+  but the vault-side report is deliberately left untouched. In a project
+  with its own vault binding the scripts refuse without Node, since only Node can read it.
 
 ## Troubleshooting
 

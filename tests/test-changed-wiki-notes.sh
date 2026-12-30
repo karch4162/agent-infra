@@ -437,6 +437,7 @@ assert_eq "default/crlf-vault-no-deletion-leaks" "" "$(cat "$BOX/out.txt")"
 # NEGATIVE CONTROL: a mutant with the deletion stream switched on unconditionally
 # (the streams crossed) must fail the leak assertion above — proof it can fail.
 MUT="$TMPROOT/cwn-mutant.sh"
+mkdir -p "$TMPROOT/lib"; printf '. "%s"\n' "$REPO_ROOT/brain/bin/lib/vault.sh" >"$TMPROOT/lib/vault.sh"
 sed 's/^DELETED=0$/DELETED=1/' "$CWN" >"$MUT"
 if cmp -s "$CWN" "$MUT"; then
   fail "negative-control/mutation-applied" "sed did not change the script — the mutant is vacuous"

@@ -231,8 +231,50 @@ test('an overridden BRAIN_ROOT takes its REPOS_DIR with it, for .mjs scripts too
   };
   const [vault, dir] = probe({ BRAIN_ROOT: other, REPOS_DIR: other });
   assert.equal(canon(vault), bound); assert.equal(canon(dir), canon(repos));
-  // control: BRAIN_ROOT already at the bound vault, so the caller's own REPOS_DIR stands
-  assert.deepEqual(probe({ BRAIN_ROOT: bound, REPOS_DIR: other }), [bound, other]);
+  // The skills prefix BRAIN_ROOT=<bound vault>: its registered repos dir must still apply.
+  const [kept, keptDir] = probe({ BRAIN_ROOT: bound, REPOS_DIR: other });
+  assert.equal(kept, bound); assert.equal(canon(keptDir), canon(repos));
+
+  // No repos dir registered: another vault's is dropped, one nobody contradicts stands.
+  const registry = join(f.home, 'registry.json'), data = JSON.parse(readFileSync(registry, 'utf8'));
+  for (const v of data.vaults) delete v.reposDir;
+  writeFileSync(registry, JSON.stringify(data));
+  assert.equal(probe({ BRAIN_ROOT: other, REPOS_DIR: other })[1], null);
+  assert.equal(probe({ BRAIN_ROOT: bound, REPOS_DIR: other })[1], other);
+  assert.equal(probe({ BRAIN_ROOT: '', REPOS_DIR: other })[1], other);
+  const sh = env => spawnSync(bash, ['-c', '. "$1/brain/bin/lib/vault.sh"; resolve_vault X; echo "${REPOS_DIR-unset}"', '_', root.replace(/\\/g, '/')],
+    { cwd: f.project, encoding: 'utf8', env: { ...process.env, BRAIN_HOME: f.home, CLAUDE_PROJECT_DIR: '', REPOS_DIR: 'ambient', ...env } }).stdout.trim();
+  assert.equal(sh({ BRAIN_ROOT: other }), 'unset');
+  assert.equal(sh({ BRAIN_ROOT: bound }), 'ambient');
+});
+
+test('a vault whose remote changed since registration is refused even when BRAIN_ROOT names its path (INNOV-516)', t => {
+  const { f, bound } = boundProject(t);
+  const registered = JSON.parse(readFileSync(join(f.home, 'registry.json'), 'utf8')).vaults[0].path;
+  assert.equal(runScript(f, f.project, 'session.sh', ['--status'], { BRAIN_ROOT: registered }).exit, 0); // control
+  git(bound, 'remote', 'set-url', 'origin', 'https://github.com/elsewhere/replacement.git');
+  const s = vaultOf(f, f.project, { BRAIN_ROOT: registered });
+  assert.notEqual(s.exit, 0); assert.match(s.out, /remote changed since registration/);
+  const r = runScript(f, f.project, 'session.sh', ['--status'], { BRAIN_ROOT: registered });
+  assert.equal(r.exit, 1, r.out); assert.match(r.err, /SESSION: REFUSED - .*remote changed since registration/);
+});
+
+test('without node a script keeps its env unless the project shows a binding (INNOV-516)', t => {
+  const { f, other } = boundProject(t);
+  const loose = join(f.dir, 'loose'); mkdirSync(loose);
+  // An empty function named node still satisfies command -v, so hide it from command itself.
+  const sh = cwd => spawnSync(bash, ['-c', 'command() { [[ "$2" == node ]] && return 1; builtin command "$@"; }; . "$1/brain/bin/lib/vault.sh"; resolve_vault "X: REFUSED"; echo "$VAULT"', '_', root.replace(/\\/g, '/')],
+    { cwd, encoding: 'utf8', env: { ...process.env, BRAIN_HOME: f.home, CLAUDE_PROJECT_DIR: '', BRAIN_ROOT: other } });
+  const free = sh(loose);
+  assert.equal(free.status, 0, free.stderr); assert.equal(free.stdout.trim(), other);
+  const wt = join(f.dir, 'elsewhere', 'worker'); git(f.project, 'worktree', 'add', '-b', 'worker', wt);
+  const sub = join(f.project, 'src'); mkdirSync(sub);
+  const legacy = join(f.dir, 'legacy'); mkdirSync(join(legacy, '.claude'), { recursive: true });
+  writeFileSync(join(legacy, '.claude/settings.local.json'), JSON.stringify({ env: { BRAIN_ROOT: f.source } }));
+  for (const cwd of [f.project, sub, wt, legacy]) {
+    const r = sh(cwd);
+    assert.equal(r.status, 1, cwd + r.stdout); assert.match(r.stderr, /^X: REFUSED - .*node is not on PATH/);
+  }
 });
 
 test('no bundled script resolves the vault around lib/vault (INNOV-516)', () => {

@@ -15,17 +15,38 @@
 # script that must not fail its caller.
 #
 # Usage: resolve_vault "<VERDICT: WORD>" [exit-code]
-# Sourced, never executed: defines a function and nothing else.
+# Sourced, never executed: defines functions and nothing else.
+
+# Without node (README: the graph still mirrors), only whether a binding MIGHT exist:
+# any sign of one, in the places projectBinding looks, is enough to refuse.
+vault_binding_sign() {
+  local at="$PWD" common
+  while :; do
+    [[ -e "$at/.brain/config.json" ]] && return 0
+    [[ -e "$at/.git" || -z "$at" || "$at" != */* ]] && break
+    at="${at%/*}"
+  done
+  common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" &&
+    [[ -e "${common%/*}/.brain/config.json" ]] && return 0
+  grep -q BRAIN_ROOT "$PWD/.claude/settings.local.json" 2>/dev/null
+}
+
 resolve_vault() {
   local bound
   if ! command -v node >/dev/null 2>&1; then
-    bound="node is not on PATH, so the project's vault binding cannot be read"
+    if ! vault_binding_sign; then VAULT="${BRAIN_ROOT:-${CLAUDE_PROJECT_DIR:-$PWD}}"; return 0; fi
+    bound="this project has a vault binding, and node is not on PATH to read it"
   elif bound="$(node "${BASH_SOURCE[0]%/*}/vault.mjs")"; then
     bound="${bound//$'\r'/}"
+    if [[ -n "${bound%%$'\n'*}" && ! -d "${bound%%$'\n'*}" ]]; then
+      echo "$1 - the vault resolver answered with something that is not a directory: ${bound%%$'\n'*}" >&2
+      exit 1
+    fi
     if [[ -n "$bound" ]]; then
-      export BRAIN_ROOT="${bound%%$'\n'*}"
-      # $() strips the trailing newline, so no second line means no repos dir.
-      [[ "$bound" == *$'\n'* ]] && export REPOS_DIR="${bound#*$'\n'}"
+      [[ -n "${bound%%$'\n'*}" ]] && export BRAIN_ROOT="${bound%%$'\n'*}"
+      # $() strips the trailing newline, so no second line means no repos dir: the
+      # one in the env was the overridden vault's.
+      if [[ "$bound" == *$'\n'* ]]; then export REPOS_DIR="${bound#*$'\n'}"; else unset REPOS_DIR; fi
     fi
     VAULT="${BRAIN_ROOT:-${CLAUDE_PROJECT_DIR:-$PWD}}"
     return 0
