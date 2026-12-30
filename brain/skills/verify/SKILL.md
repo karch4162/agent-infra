@@ -1,6 +1,6 @@
 ---
 name: verify
-description: "Work the judgment tier of the freshness queue with agents: re-check stale last_verified and low-confidence notes against their source: code, and repair dead [[wikilinks]] whose target exists under another name. One subagent per finding, one PR per batch. Never rewrites a fact, never invents an anchor, never raises confidence to high. Trigger: /brain:verify [--max N] [--path P]..., or 'verify the stale notes' / 'work the freshness queue'."
+description: "Work the judgment tier of the freshness queue with agents: re-check stale last_verified and low-confidence notes against their source: code, and repair dead [[wikilinks]] whose target exists under another name. One subagent per finding (a script for dead community links), one PR per batch. Never rewrites a fact, never invents an anchor, never raises confidence to high. Trigger: /brain:verify [--max N] [--path P]..., or 'verify the stale notes' / 'work the freshness queue'."
 ---
 
 # /brain:verify — work the judgment tier of the freshness queue
@@ -18,6 +18,7 @@ Companion to `/brain:freshness` and `/brain:tidy`. Freshness produces the queue;
 - **Never rewrite a fact.** A claim the code contradicts gets a `status:` and a one-line reason. Its body is not edited. If the body should change, that is a draft for `/brain:promote`, not an edit here. A `line-drift` or `side-claim` could-not-tell is `/brain:revise`'s input: it turns the recorded evidence into body edits a person approves.
 - **Never invent an anchor.** A note whose `source:` does not resolve to a file on this machine is skipped and listed. Do not guess a path, and do not re-anchor it (moved anchors are `/brain:tidy`'s job).
 - **Never raise `confidence` to `high`.** Verification raises `low` to `medium` at most. `high` is a person's call (see `/brain:promote`).
+- **Never relink a dead `[[_COMMUNITY_*]]` link by judgment.** Only the resolver's `found` / `split` / `removed` verdicts are applied (step 4), and only by its `apply`. Its `none` is listed for a person, never overridden.
 - **Never delete or archive a note**, and never touch `wiki/_drafts/` notes' `last_verified` or `confidence`. Drafts are `/brain:promote`'s queue.
 - Trusted-note edits land via branch + PR per the vault's `CLAUDE.md`. Trusted areas are deliberately outside `.saveinclude`, so this skill stages its notes explicitly (step 6), the same way `/brain:promote` and `/brain:tidy` do.
 
@@ -96,7 +97,7 @@ It reads the old stub from vault git history (by filename or `aliases:` entry, a
 2. `split`: no single successor. `replacements` are up to 3 current stubs that the note cites code in **and** that hold old members; when the note cites nothing in that graph, 2 or 3 stubs that together hold nearly all old members.
 3. `removed`: no old member is in any current stub and nothing the note cites is in a graph. The link is dropped.
 
-Everything else is `none` with the reason (members split with no majority, the name or its replacement exists in two mirrors, earlier uses of the name point elsewhere, the link carries a note in parentheses, no history). **Do not send a `none` to a subagent and do not override it by hand**: the overlap rule is deliberate, and a `none` is listed in the PR for a person. Show `found` / `split` / `removed` in the plan with each line's `reason`.
+Everything else is `none` with the reason (members split with no majority, the name or its replacement exists in two mirrors, earlier uses of the name point elsewhere, the link carries a note in parentheses, no history). **Do not send a `none` to a subagent and do not override it by hand**: the overlap rule is deliberate, and a `none` is listed in the PR for a person. Show `found` / `split` / `removed` in the plan with each line's `reason`. The resolver judges every community link in the queue, so before step 5's `apply` and step 6's `record`, delete from `<community-verdicts.jsonl>` every line for a note step 3 blocked (blocked notes are not judged this run and get no record) and every `found` / `split` / `removed` line the user declines in the plan (nothing was applied, so nothing is recorded).
 
 Every other work item gets a subagent. Subagents are **read-only**: they return a verdict and never edit a file. This session applies every write (step 5), so the vault and its git index have exactly one writer. Dispatch in parallel. Each gets the note's path, its `source:` anchor, the resolved checkout, the reference branch and its SHA (`git -C <checkout> rev-parse origin/<branch>`), and one of these briefs:
 
@@ -105,7 +106,7 @@ Every other work item gets a subagent. Subagents are **read-only**: they return 
 
 ### 5. Show the plan, then apply
 
-Show the full plan compactly as the four-part table (step 6's format) plus blocked and skipped notes. **Wait for a yes.** If the user pre-authorized ("just verify them"), proceed. Then apply, **frontmatter and link text only**:
+Show the full plan compactly as the four-part table (step 6's format) plus blocked and skipped notes. **Wait for a yes.** If the user pre-authorized ("just verify them"), proceed. Then apply, **frontmatter and link text only** (a community link's `split` / `removed` changes which links its `Code:` line holds, through the resolver's `apply`, and nothing else on it):
 
 | Verdict | Edit | Nothing else changes |
 | --- | --- | --- |
@@ -145,7 +146,7 @@ The PR body carries one table in four parts. The **could-not-tell** part is the 
 
 Add the before/after judgment-queue counts, the carried-over items (one line each: note, stored verdict, date, PR), the blocked notes (open-PR overlap), and how many findings were left in the queue by `--max`.
 
-Then **record this run's verdicts**, one per judged item: every subagent verdict, every line of `<community-verdicts.jsonl>` as the resolver printed it, plus each step-2 anchor could-not-tell (`{"note", "kind": "claim", "verdict": "cannot-tell", "subtype": "anchor-…", "reason"}`). Carried and blocked items are not judged this run, so they get no line. Write them as JSON lines to a temp file and pass the post-apply scan from step 5, full and unfiltered (`--path` is a `queue` flag only; never filter the scan):
+Then **record this run's verdicts**, one per judged item: every subagent verdict, every line left in `<community-verdicts.jsonl>` (step 4) as the resolver printed it, plus each step-2 anchor could-not-tell (`{"note", "kind": "claim", "verdict": "cannot-tell", "subtype": "anchor-…", "reason"}`). Carried and blocked items are not judged this run, so they get no line. Write them as JSON lines to a temp file and pass the post-apply scan from step 5, full and unfiltered (`--path` is a `queue` flag only; never filter the scan):
 
 ```bash
 node "${CLAUDE_PLUGIN_ROOT}/bin/verify-findings.mjs" record "$F" <verdicts.jsonl> --pr <n>   # omit --pr when no PR was opened

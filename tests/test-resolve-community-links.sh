@@ -76,6 +76,7 @@ stub "$C" 'Renamed Stub' 0 2 '' b1 b2 b3 b4
 stub "$C" 'Carrier' 0 3 '_COMMUNITY_Alias Only' c1 c2 c3 c4
 stub "$C" 'Reused' 0 4 '' d1 d2 d3 d4
 stub "$C" 'Twice' 0 5 '' d1 d2 d3 d4
+stub "$C" 'Older' 0 14 '' x1 y1 y2 y3
 stub "$C" 'Half' 0 5 '' h1 h2 h3 h4
 stub "$C" 'Split Cited' 0 6 '' s1 s2 s3 s4 s5 s6
 stub "$C" 'Split Conc' 0 7 '' k1 k2 k3 k4 k5 k6 k7 k8 k9 k10
@@ -89,6 +90,8 @@ note rename 0 '' 'Renamed.' 'Code: [[_COMMUNITY_Renamed Stub]]'
 note alias 0 '' 'Alias only.' 'Code: [[_COMMUNITY_Alias Only]]'
 note reused 0 '' 'Members drift while the name lives.' 'Code: [[_COMMUNITY_Reused]]'
 note twice 0 '' 'Name dies, comes back for other code, dies again.' 'Code: [[_COMMUNITY_Twice]]'
+note olderc 0 '' 'Cites `src/stranger.ts`.' 'Code: [[_COMMUNITY_Older]]'
+note oldern 0 '' 'Cites nothing.' 'Code: [[_COMMUNITY_Older]]'
 note half 0 '' 'Exactly half.' 'Code: [[_COMMUNITY_Half]]'
 note split 1 'r/src/one.ts' 'Cites `src/two.ts:14` and runs `npm run build`.' 'Code: [[_COMMUNITY_Split Cited]], [[_COMMUNITY_Part Two]]'
 note stranger 0 '' 'Cites `src/stranger.ts` only.' 'Code: [[_COMMUNITY_Split Cited]]'
@@ -138,8 +141,9 @@ check "fixture/rename-hidden-from-plain-log" "$(! grep -q 'Renamed Stub' "$TMPRO
 
 # --- commits 3, 4: "Twice" comes back for other code, then both names die -------
 stub "$C" 'Twice' 0 5 '' e1 e2 e3 e4
+stub "$C" 'Older' 0 14 '' n1 n2 n3 n4
 commit twice-returns
-rm -f "$C/_COMMUNITY_Reused.md" "$C/_COMMUNITY_Twice.md"
+rm -f "$C/_COMMUNITY_Reused.md" "$C/_COMMUNITY_Twice.md" "$C/_COMMUNITY_Older.md"
 commit drop-reused
 
 # --- resolve -------------------------------------------------------------------
@@ -166,6 +170,11 @@ check "tier1/exactly-half-is-not-a-majority" "$([[ "$(has 'half|_COMMUNITY_Half|
 check "tier2/cited-and-overlap-relinks-both" "$(has 'split|_COMMUNITY_Split Cited|split|_COMMUNITY_Part One+_COMMUNITY_Part Two|2|')" "$ALL"
 check "tier2/cited-without-overlap-none" "$(has 'stranger|_COMMUNITY_Split Cited|none||')" "$ALL"
 check "tier2/never-links-the-stranger" "$(! grep -q 'split|.*_COMMUNITY_Stranger' "$TMPROOT/v.txt"; echo $?)" "$ALL"
+# "Older" last died holding n1..n4, which are in no stub; an earlier use of the
+# name held x1, now in Stranger. That is not overlap with the community the link
+# meant (tier 2), but it does mean the name's code is not all gone (tier 3).
+check "tier2/older-version-member-is-not-overlap" "$(has 'olderc|_COMMUNITY_Older|none||')" "$ALL"
+check "tier3/older-version-still-in-a-stub-keeps-link" "$(has 'oldern|_COMMUNITY_Older|none||')" "$ALL"
 check "tier2/concentrated-members" "$(has 'conc|_COMMUNITY_Split Conc|split|_COMMUNITY_Conc A+_COMMUNITY_Conc B|2|')" "$ALL"
 check "tier3/gone-removed" "$([[ "$(has 'gonesole|_COMMUNITY_Gone|removed||3|')" == 0 && "$(has 'gonegroup|_COMMUNITY_Gone|removed||3|')" == 0 ]]; echo $?)" "$ALL"
 check "tier3/cited-in-graph-keeps-link" "$([[ "$(has 'goneveto|_COMMUNITY_Gone|none||')" == 0 ]] && grep -F 'goneveto|' "$TMPROOT/v.txt" | grep -q 'cites code in the r graph'; echo $?)" "$ALL"
