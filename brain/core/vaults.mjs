@@ -82,8 +82,12 @@ function selectVault(options) {
     }
   }
   else if (env) record = lookup(env);
-  // REPOS_DIR belongs with BRAIN_ROOT: once the binding overrides one, the other is a different vault's.
-  return { record, binding, kept, reposDir: record?.reposDir || binding?.reposDir || (binding && env && !kept && !options.vault ? undefined : process.env.REPOS_DIR) };
+  // A repos dir belongs to one vault. Take the binding's only for the binding's vault, and
+  // REPOS_DIR only when BRAIN_ROOT does not say it is another vault's.
+  const own = v => v && record && sameVault(v, record);
+  const fromBinding = binding?.reposDir && (!options.vault || own(binding)) ? binding.reposDir : undefined;
+  const foreignEnv = env && (options.vault ? !own(lookup(env)) : binding && !kept);
+  return { record, binding, kept, reposDir: record?.reposDir || fromBinding || (foreignEnv ? undefined : process.env.REPOS_DIR) };
 }
 function openVault({ record, reposDir }) {
   if (!record) throw new Error('No vault binding. Run brain init --vault <URL-or-local-path>.');

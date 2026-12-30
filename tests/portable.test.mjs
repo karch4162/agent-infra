@@ -252,6 +252,33 @@ test('an overridden BRAIN_ROOT takes its REPOS_DIR with it, for .mjs scripts too
   assert.equal(sh({ BRAIN_ROOT: bound }), 'ambient');
 });
 
+test('the env pair the skills pass keeps another vault\'s repos dir out, and so does --vault (INNOV-516)', t => {
+  const { f, other, bound } = boundProject(t);
+  const status = (cwd, env, ...args) => {
+    const r = spawnSync(process.execPath, [cli, 'status', ...args], { cwd, encoding: 'utf8', env: { ...process.env, BRAIN_HOME: f.home, CLAUDE_PROJECT_DIR: '', ...env } });
+    assert.equal(r.status, 0, r.stdout); return JSON.parse(r.stdout);
+  };
+  const sh = (cwd, env) => spawnSync(bash, ['-c', '. "$1/brain/bin/lib/vault.sh"; resolve_vault X; echo "[${REPOS_DIR:-}]"', '_', root.replace(/\\/g, '/')],
+    { cwd, encoding: 'utf8', env: { ...process.env, BRAIN_HOME: f.home, CLAUDE_PROJECT_DIR: '', ...env } }).stdout.trim();
+  const ambient = { BRAIN_ROOT: other, REPOS_DIR: other };
+  const s = status(f.project, ambient);
+  assert.equal(s.reposDir, undefined);
+  for (const cwd of [f.project, bound]) assert.equal(sh(cwd, { BRAIN_ROOT: s.path, REPOS_DIR: s.reposDir || '' }), '[]', cwd);
+  for (const name of readdirSync(join(root, 'brain/skills'))) {
+    const text = readFileSync(join(root, 'brain/skills', name, 'SKILL.md'), 'utf8');
+    if (text.includes('Resolve the vault root first')) assert.match(text, /`BRAIN_ROOT=<vault> REPOS_DIR=<repos>`/, name);
+  }
+
+  // A legacy binding carries its own repos dir; --vault naming another vault must not take it.
+  const legacy = join(f.dir, 'legacy'); mkdirSync(join(legacy, '.claude'), { recursive: true });
+  writeFileSync(join(legacy, '.claude/settings.local.json'), JSON.stringify({ env: { BRAIN_ROOT: bound, REPOS_DIR: 'A-repos' } }));
+  assert.equal(status(legacy, { BRAIN_ROOT: bound, REPOS_DIR: 'A-repos' }, '--vault', other).reposDir, undefined);
+  assert.equal(status(legacy, { BRAIN_ROOT: '', REPOS_DIR: '' }, '--vault', other).reposDir || undefined, undefined);
+  // controls: --vault naming the bound vault keeps the binding's; an ambient one nobody contradicts stands
+  assert.equal(status(legacy, { BRAIN_ROOT: '', REPOS_DIR: '' }, '--vault', bound).reposDir, 'A-repos');
+  assert.equal(status(f.dir, { BRAIN_ROOT: '', REPOS_DIR: 'mine' }, '--vault', other).reposDir, 'mine');
+});
+
 test('a vault whose remote changed since registration is refused even when BRAIN_ROOT names its path (INNOV-516)', t => {
   const { f, bound } = boundProject(t);
   const registered = JSON.parse(readFileSync(join(f.home, 'registry.json'), 'utf8')).vaults[0].path;
