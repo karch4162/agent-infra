@@ -20,6 +20,7 @@ unset BRAIN_ROOT CLAUDE_PROJECT_DIR BRAIN_MIRRORS_BUILDER  # never the real vaul
 
 TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$TEST_DIR/.." && pwd)"
+cd /  # outside this checkout, whose own vault binding beats BRAIN_ROOT (INNOV-516)
 SYNC="$REPO_ROOT/brain/bin/sync-graph.sh"
 
 PASSED=0

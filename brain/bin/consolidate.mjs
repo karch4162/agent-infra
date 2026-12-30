@@ -22,14 +22,15 @@
 // Writes only the draft under wiki/_drafts/ and the logs/ queue.
 //
 // Usage:  BRAIN_ROOT=<vault> node consolidate.mjs --brief "<community>"
-//         (vault: $BRAIN_ROOT → $CLAUDE_PROJECT_DIR → cwd)
+//         (vault: the project binding → $BRAIN_ROOT → $CLAUDE_PROJECT_DIR → cwd)
 
 import { readFileSync, writeFileSync, readdirSync, existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { join, relative, resolve, basename } from 'node:path';
 import { parseFrontmatter, fileAliases } from './anchors.mjs';
 import { nameKey } from './community-name.mjs';
+import { scriptVault } from './lib/vault.mjs';
 
-const VAULT = resolve(process.env.BRAIN_ROOT || process.env.CLAUDE_PROJECT_DIR || process.cwd());
+const VAULT = resolve(scriptVault());
 const COMMUNITIES = join(VAULT, 'graphify-out', 'communities');
 // Synthesis areas: a member living here is already a cross-cutting note, and
 // neither counts as a repo dir for the filing hint.

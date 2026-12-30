@@ -12,7 +12,7 @@ In Codex, GitHub Copilot CLI, Grok Build, Grok Bot, or a project using a .brain/
 
 Run at the **start** of a working session in a brain vault to rehydrate context the way `/brain:save` left it. This is the read half of the session-continuity loop; [[save]] is the write half.
 
-Resolve the vault root as `$BRAIN_ROOT` (else the current project dir / cwd); all paths below are relative to it.
+**Resolve the vault root first (INNOV-516):** run `node "${CLAUDE_PLUGIN_ROOT}/bin/brain.mjs" status --project .` from the project directory and take the `path` it prints, **not `$BRAIN_ROOT`**. A project's own binding beats a machine-wide `BRAIN_ROOT`; when the two disagree the command says `VAULT: binding ... overrides BRAIN_ROOT=...` on stderr, and you relay that line. `No vault binding` means the current project dir is the vault, provided it holds a `wiki/`. On any other `error`, stop and relay it: never fall back to `$BRAIN_ROOT`. `<vault>` below is that path. `<repos>` is the `reposDir` it prints, **not `$REPOS_DIR`**, which can belong to the overridden vault. **Prefix every bundled script call with `BRAIN_ROOT=<vault> REPOS_DIR=<repos>`**, both every time ("with `BRAIN_ROOT=<vault>` set" below means the pair), because from any other directory, the vault root included, the machine-wide values can still name a different vault. When no `reposDir` is printed, pass `REPOS_DIR=` empty so the scripts detect the checkouts, and read `<repos>` in a path as the folder that holds them. All paths below are relative to it.
 
 ## What to do when invoked
 
@@ -27,7 +27,7 @@ Do these in order; keep the summary tight (the user wants to start working, not 
    - **Exit `0` with a last line `RESUME-GATE: UNATTENDED` (INNOV-429) →** the session opted into unattended mode (`BRAIN_UNATTENDED=1`): nobody is there to update and restart, so a stale install briefs instead of idling. Relay the version warning **verbatim**, put the `RESUME-GATE:` line on the `Plugin:` output line, and carry on with step 1. The brief is read-only and comes from old code: do not update the plugin in this mode either, and expect every vault write to refuse, because `vault-commit.sh` rejects each commit from a stale install while the mode is on. Never set `BRAIN_UNATTENDED` yourself to get past the interactive stop; only the launcher of an unattended session sets it.
 1. **Check whether another session is already live in this checkout.** `/brain:resume` is read-only, so it uses **`--status` only — never `--start`, never `--end`.** `--start` would create a branch, and creating a branch is a write; resume must never do that.
    ```bash
-   bash "${CLAUDE_PLUGIN_ROOT}/bin/session.sh" --status   # from the vault root, or with BRAIN_ROOT=<vault> set
+   bash "${CLAUDE_PLUGIN_ROOT}/bin/session.sh" --status   # with BRAIN_ROOT=<vault> set
    ```
    - **Exit `0`, first line `SESSION: OK` →** no other session is live. Print nothing about it and go on to step 2.
    - **Exit `0`, first line `SESSION: WARN` →** **another session is live against this vault.** Relay the script's `SESSION: WARN` line to the user **verbatim** — it names the other session's branch and pid; do not paraphrase or re-derive it — and put it on the `Session:` line of the output block. Like `In flight:`, this is context, not a gate: it means `HEAD` and the git index may move underneath you, so expect the write-side commands to refuse.
@@ -48,7 +48,7 @@ Do these in order; keep the summary tight (the user wants to start working, not 
 
 3. **Resolve the briefing ref, then read the hot cache from it.** Steps 3–5 read from `origin/<default>`, **never the working tree** — `/brain:save` leaves the checkout on its save branch, so the tree is routinely days behind and its `hot.md` describes loops that were closed since. Always read through the helper; do not hand-run `git show ref:path` (Git Bash mangles it and reports existing files as missing):
    ```bash
-   B="${CLAUDE_PLUGIN_ROOT}/bin/resume-brief.sh"   # from the vault root, or with BRAIN_ROOT=<vault> set
+   B="${CLAUDE_PLUGIN_ROOT}/bin/resume-brief.sh"   # with BRAIN_ROOT=<vault> set
    bash "$B"                       # BRIEF: origin/<default>   [+ DRIFT: ... when the checkout is behind]
    bash "$B" --cat wiki/hot.md
    ```

@@ -46,7 +46,9 @@
 # status quo. The caller reports the line and carries on.
 set -uo pipefail
 
-VAULT="${BRAIN_ROOT:-${CLAUDE_PROJECT_DIR:-$PWD}}"
+# shellcheck source=lib/vault.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/vault.sh"
+resolve_vault "REAP: REFUSED"
 
 BIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # detect_default_branch() lives in lib/branch.sh, shared with vault-commit.sh and

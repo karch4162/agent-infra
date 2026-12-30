@@ -24,6 +24,7 @@ unset BRAIN_ROOT CLAUDE_PROJECT_DIR  # never the real vault; see test-suite-isol
 
 TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$TEST_DIR/.." && pwd)"
+cd /  # outside this checkout, whose own vault binding beats BRAIN_ROOT (INNOV-516)
 CWN="$REPO_ROOT/brain/bin/changed-wiki-notes.sh"
 
 PASSED=0
@@ -436,6 +437,7 @@ assert_eq "default/crlf-vault-no-deletion-leaks" "" "$(cat "$BOX/out.txt")"
 # NEGATIVE CONTROL: a mutant with the deletion stream switched on unconditionally
 # (the streams crossed) must fail the leak assertion above — proof it can fail.
 MUT="$TMPROOT/cwn-mutant.sh"
+mkdir -p "$TMPROOT/lib"; printf '. "%s"\n' "$REPO_ROOT/brain/bin/lib/vault.sh" >"$TMPROOT/lib/vault.sh"
 sed 's/^DELETED=0$/DELETED=1/' "$CWN" >"$MUT"
 if cmp -s "$CWN" "$MUT"; then
   fail "negative-control/mutation-applied" "sed did not change the script — the mutant is vacuous"

@@ -40,6 +40,7 @@ import { readFileSync, readdirSync, existsSync, writeFileSync } from 'node:fs';
 import { join, resolve, isAbsolute } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { isDeepStrictEqual } from 'node:util';
+import { scriptVault } from './lib/vault.mjs';
 
 /**
  * Canonicalize a git remote to `host/owner/name`, so these all compare equal:
@@ -387,7 +388,7 @@ export function scopeRowNames(vault) {
 if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith('resolve-repos.mjs')) {
   const argv = process.argv.slice(2);
   const argVal = (f) => (argv.indexOf(f) >= 0 ? argv[argv.indexOf(f) + 1] : undefined);
-  const vault = argVal('--vault') || process.env.BRAIN_ROOT || process.cwd();
+  const vault = argVal('--vault') || scriptVault();
   const home = process.env.HOME || process.env.USERPROFILE || '';
   const hint = (argVal('--repos-dir') || process.env.REPOS_DIR || join(vault, '..')).replace(/^~/, home);
   const roots = [isAbsolute(hint) ? hint : resolve(hint), resolve(join(vault, '..'))];

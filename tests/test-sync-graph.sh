@@ -24,6 +24,7 @@ unset BRAIN_ROOT CLAUDE_PROJECT_DIR  # never the real vault; see test-suite-isol
 
 TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$TEST_DIR/.." && pwd)"
+cd /  # outside this checkout, whose own vault binding beats BRAIN_ROOT (INNOV-516)
 SYNC="$REPO_ROOT/brain/bin/sync-graph.sh"
 GUARD="$REPO_ROOT/brain/bin/label-guard.mjs"
 
@@ -245,7 +246,7 @@ write_node_dispatcher() {
     printf 'lc=; st=\n'
     printf 'for a in "$@"; do\n'
     printf '  case "$a" in\n'
-    printf '    *label-guard.mjs) exec %q "$@" ;;\n' "$REAL_NODE"
+    printf '    *label-guard.mjs|*lib/vault.mjs) exec %q "$@" ;;\n' "$REAL_NODE"
     printf '    *label-communities.mjs) lc=1 ;;\n'
     printf '    --stale) st=1 ;;\n'
     printf '  esac\n'
@@ -269,14 +270,16 @@ write_node_dispatcher "$STUBS"
 # label-guard.mjs, a wrong Node version, anything that makes the guard unrunnable.
 BROKEN_NODE="$TMPROOT/broken-node"
 mkdir -p "$BROKEN_NODE"
-printf '#!/usr/bin/env bash\necho "SyntaxError: nope" >&2\nexit 1\n' >"$BROKEN_NODE/node"
+# lib/vault.mjs still runs in both stubs: these cases are about the label guard.
+VAULT_OK="[[ \"\$1\" == *lib/vault.mjs ]] && exec $(printf %q "$REAL_NODE") \"\$@\""
+printf '#!/usr/bin/env bash\n%s\necho "SyntaxError: nope" >&2\nexit 1\n' "$VAULT_OK" >"$BROKEN_NODE/node"
 chmod +x "$BROKEN_NODE/node"
 
 # A `node` that exits 0 but prints something the caller must not mistake for a
 # verdict. "Exited cleanly" is not consent.
 NOISY_NODE="$TMPROOT/noisy-node"
 mkdir -p "$NOISY_NODE"
-printf '#!/usr/bin/env bash\necho "totally fine, carry on"\nexit 0\n' >"$NOISY_NODE/node"
+printf '#!/usr/bin/env bash\n%s\necho "totally fine, carry on"\nexit 0\n' "$VAULT_OK" >"$NOISY_NODE/node"
 chmod +x "$NOISY_NODE/node"
 
 # $PATH with exactly one program made unreachable, and nothing else lost.

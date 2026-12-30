@@ -22,6 +22,7 @@ unset BRAIN_ROOT CLAUDE_PROJECT_DIR  # never the real vault; see test-suite-isol
 
 TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$TEST_DIR/.." && pwd)"
+cd /  # outside this checkout, whose own vault binding beats BRAIN_ROOT (INNOV-516)
 SCRIPT="$REPO_ROOT/brain/bin/file-finding.sh"
 
 PASSED=0
@@ -252,7 +253,7 @@ grep -q 'does \*\*not\*\* name `file-finding.sh`' "$REPO_ROOT/brain/skills/init/
 # Each NEW line records the queuing plugin's version; a repeat keeps the first.
 echo "--- 10. plugin version stamp ---"
 plugin_copy() { # dir version-or-empty [crlf] -> a copy of the script under dir/bin
-  mkdir -p "$1/bin"
+  mkdir -p "$1/bin/lib"; printf '. "%s"\n' "$REPO_ROOT/brain/bin/lib/vault.sh" >"$1/bin/lib/vault.sh"
   cp "$SCRIPT" "$1/bin/file-finding.sh"
   [[ -n "$2" ]] || return 0
   mkdir -p "$1/.claude-plugin"

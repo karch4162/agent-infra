@@ -12,11 +12,11 @@ In Codex, GitHub Copilot CLI, Grok Build, Grok Bot, or a project using a .brain/
 
 Runs the deterministic freshness scan and turns its output into a triaged review queue. **Nothing is auto-deleted or auto-edited** — per POC §8 the output is a queue a human (or you, with the user's OK) acts on.
 
-Resolve the vault root as `$BRAIN_ROOT` (else the current project dir / cwd).
+**Resolve the vault root first (INNOV-516):** run `node "${CLAUDE_PLUGIN_ROOT}/bin/brain.mjs" status --project .` from the project directory and take the `path` it prints, **not `$BRAIN_ROOT`**. A project's own binding beats a machine-wide `BRAIN_ROOT`; when the two disagree the command says `VAULT: binding ... overrides BRAIN_ROOT=...` on stderr, and you relay that line. `No vault binding` means the current project dir is the vault, provided it holds a `wiki/`. On any other `error`, stop and relay it: never fall back to `$BRAIN_ROOT`. `<vault>` below is that path. `<repos>` is the `reposDir` it prints, **not `$REPOS_DIR`**, which can belong to the overridden vault. **Prefix every bundled script call with `BRAIN_ROOT=<vault> REPOS_DIR=<repos>`**, both every time ("with `BRAIN_ROOT=<vault>` set" below means the pair), because from any other directory, the vault root included, the machine-wide values can still name a different vault. When no `reposDir` is printed, pass `REPOS_DIR=` empty so the scripts detect the checkouts, and read `<repos>` in a path as the folder that holds them.
 
 ## What to do when invoked
 
-1. **Run the scan** (from the vault root, or with `BRAIN_ROOT=<vault>` set):
+1. **Run the scan** (with `BRAIN_ROOT=<vault>` set):
    ```bash
    node "${CLAUDE_PLUGIN_ROOT}/bin/freshness.mjs"               # writes logs/freshness-<date>.md
    # or: node "${CLAUDE_PLUGIN_ROOT}/bin/freshness.mjs" --stale-days 30   (tighten the threshold)

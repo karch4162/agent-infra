@@ -7,7 +7,7 @@
 // (dedup), brain-plugin (backlog queries) and the Plugin version line (triage).
 // This script owns every payload; the agent passes them to the tracker verbatim.
 //
-// Usage (vault = --vault, else $BRAIN_ROOT, else $CLAUDE_PROJECT_DIR, else cwd):
+// Usage (vault = --vault, else the project binding, else $BRAIN_ROOT, else $CLAUDE_PROJECT_DIR, else cwd):
 //   node drain-findings.mjs search
 //   node drain-findings.mjs plan [--open <fingerprint>=<KEY> ...]
 //   node drain-findings.mjs done <fingerprint> ...
@@ -40,6 +40,7 @@
 import { readFileSync, writeFileSync, renameSync, unlinkSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
+import { scriptVault } from './lib/vault.mjs';
 
 const CAP = 3;
 const LABELS = ['brain-plugin', 'brain-autofiled'];
@@ -47,7 +48,7 @@ const FP = /^brain-fp-[0-9a-f-]{1,12}$/;
 
 const argv = process.argv.slice(2);
 const vi = argv.indexOf('--vault');
-const vault = vi >= 0 ? argv.splice(vi, 2)[1] : (process.env.BRAIN_ROOT || process.env.CLAUDE_PROJECT_DIR || process.cwd());
+const vault = vi >= 0 ? argv.splice(vi, 2)[1] : scriptVault();
 const QUEUE = join(vault, '.brain', 'findings-queue.jsonl');
 const [verb, ...rest] = argv;
 

@@ -33,7 +33,7 @@
 // missing or failing, or a list that matches nothing in the detect file) leaves
 // the detect file untouched and says SKIPPED with the reason.
 //
-// The VAULT is resolved from $BRAIN_ROOT (this plugin's neutral contract var),
+// The VAULT is the cwd project's binding, else $BRAIN_ROOT (lib/vault.mjs),
 // falling back to $CLAUDE_PROJECT_DIR then the current dir — the script lives in
 // the plugin, NOT inside the vault, so it cannot derive the vault from its own
 // location.
@@ -66,6 +66,7 @@ import { spawnSync } from 'node:child_process';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMetaNote } from './wiki-meta.mjs';
+import { scriptVault } from './lib/vault.mjs';
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 
@@ -75,7 +76,7 @@ function usage(msg) {
   process.exit(2);
 }
 
-let vault = process.env.BRAIN_ROOT || process.env.CLAUDE_PROJECT_DIR || process.cwd();
+let vault = '';
 let detectPath = '';
 let dryRun = false;
 let full = false;
@@ -88,7 +89,7 @@ for (let i = 2; i < process.argv.length; i++) {
   else if (a === '-h' || a === '--help') usage();
   else usage(`unknown argument '${a}'`);
 }
-vault = resolve(vault);
+vault = resolve(vault || scriptVault());
 if (!detectPath) detectPath = resolve(vault, 'graphify-out/.graphify_detect.json');
 
 // Compare paths as absolute with one separator spelling. ponytail: exact match,
@@ -163,6 +164,7 @@ if (!existsSync(cwn))
   skip(`changed-wiki-notes.sh not found beside this script (${SCRIPT_DIR}), leaving graphify's list alone`);
 
 const listed = spawnSync('bash', [cwn, '--since', last], {
+  cwd: vault, // not the project's: its binding would override an explicit --vault (INNOV-516)
   encoding: 'utf8',
   env: { ...process.env, BRAIN_ROOT: vault },
 });

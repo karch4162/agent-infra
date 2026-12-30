@@ -200,3 +200,20 @@ test('SKIPPED still drops the meta notes: git trust gates narrowing, not the exc
   assert.deepEqual(d.files.document, paths);
   for (const p of meta) assert.ok(!d.files.document.includes(p));
 });
+
+test("--vault B from a project bound to A lists B's changes, even when A's binding is broken (INNOV-516)", (t) => {
+  const b = vault(t, { notes: 6, dirty: 2 });
+  const a = vault(t, { notes: 6, dirty: 5 });
+  writeFileSync(join(a.root, '.saveinclude'), 'wiki/\n');
+  const project = mkdtempSync(join(tmpdir(), 'brain-narrow-project-'));
+  t.after(() => rmSync(project, { recursive: true, force: true }));
+  mkdirSync(join(project, '.brain'));
+  const bind = (config) => writeFileSync(join(project, '.brain/config.json'), JSON.stringify(config));
+  const go = () => spawnSync('node', [SCRIPT, '--vault', b.root], { cwd: project, encoding: 'utf8' });
+  bind({ version: 1, path: a.root });
+  const r = go();
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual([...readDetect(b.root).files.document].sort(), [...b.changed].sort());
+  bind({ version: 1, vault: 'not-registered' });
+  assert.equal(go().status, 0, 'an explicit --vault never consults the binding');
+});

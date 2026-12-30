@@ -19,7 +19,7 @@
 //     clusters + mirror islands), and community labeling health per mirror
 //     (never labeled — no report at all — vs all-generic "Community N" labels).
 //
-// The VAULT is resolved from $BRAIN_ROOT (→ $CLAUDE_PROJECT_DIR → cwd) or --vault;
+// The VAULT is the cwd project's binding → $BRAIN_ROOT (→ $CLAUDE_PROJECT_DIR → cwd) or --vault;
 // the script lives in the plugin, not the vault. Covered repos are auto-derived from
 // the vault's graphify/<repo>/ mirror folders (no hardcoded repo list).
 //
@@ -40,11 +40,12 @@ import { join, basename, relative } from 'node:path';
 // resolver is the defect, not the convenience.
 import { buildAnchorContext, classifyAnchors, parseFrontmatter, noteTags, enumValue, stripComment, malformedEnums, fileAliases } from './anchors.mjs';
 import { isMetaNote } from './wiki-meta.mjs';
+import { scriptVault } from './lib/vault.mjs';
 
 const argv = process.argv.slice(2);
 const argVal = (flag) => (argv.indexOf(flag) >= 0 ? argv[argv.indexOf(flag) + 1] : undefined);
 
-const VAULT = argVal('--vault') || process.env.BRAIN_ROOT || process.env.CLAUDE_PROJECT_DIR || process.cwd();
+const VAULT = argVal('--vault') || scriptVault();
 
 const STALE_DAYS = Number(argVal('--stale-days')) || 45;
 // hot.md targets ~500 words (see the save skill); flag past 1.5x so a slightly

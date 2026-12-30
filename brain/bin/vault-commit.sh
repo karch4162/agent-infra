@@ -14,7 +14,7 @@
 # harden the vault; hardening the ONLY commit path does. This is the INNOV-274
 # pattern — one rule, one implementation, every caller — applied to commits.
 #
-# The VAULT is resolved from $BRAIN_ROOT (this plugin's neutral contract var),
+# The VAULT is the cwd project's binding, else $BRAIN_ROOT (lib/vault.sh),
 # falling back to $CLAUDE_PROJECT_DIR then the current dir — the script lives in
 # the plugin, NOT inside the vault, so it cannot derive the vault from its own
 # location.
@@ -152,7 +152,9 @@
 # must still see the commit) and passes commit.gpgsign on by hand.
 set -uo pipefail
 
-VAULT="${BRAIN_ROOT:-${CLAUDE_PROJECT_DIR:-$PWD}}"
+# shellcheck source=lib/vault.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/vault.sh"
+resolve_vault "VAULT-COMMIT: REFUSED"
 
 # detect_default_branch() and branch_is_protected() live in lib/branch.sh, shared
 # verbatim with bin/session.sh — which applies the same protected-branch rule at

@@ -8,7 +8,7 @@
 // in logs/verify-findings.json — staging data, on the .saveinclude path (logs/),
 // so /brain:save commits it; verify's own PR commit never carries it.
 //
-// Usage (vault = --vault, else $BRAIN_ROOT, else $CLAUDE_PROJECT_DIR, else cwd):
+// Usage (vault = --vault, else the project binding, else $BRAIN_ROOT, else $CLAUDE_PROJECT_DIR, else cwd):
 //   node verify-findings.mjs queue  <scan.json> [--max N] [--ttl-days D] [--path P]...
 //   node verify-findings.mjs record <scan.json> <verdicts.jsonl> [--pr N]
 //
@@ -59,6 +59,7 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, readdir
 import { join, dirname, basename } from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileAliases } from './anchors.mjs';
+import { scriptVault } from './lib/vault.mjs';
 
 const FINDINGS = 'logs/verify-findings.json';
 const VERDICTS = {
@@ -142,7 +143,7 @@ function validate(v) {
 
 function main(argv) {
   const val = (flag) => (argv.indexOf(flag) >= 0 ? argv[argv.indexOf(flag) + 1] : undefined);
-  const vault = val('--vault') || process.env.BRAIN_ROOT || process.env.CLAUDE_PROJECT_DIR || process.cwd();
+  const vault = val('--vault') || scriptVault();
   const pos = argv.filter((a, i) => !a.startsWith('--') && !argv[i - 1]?.startsWith('--'));
   const [mode, scanFile, verdictsFile] = pos;
   const die = (msg) => { process.stderr.write(`verify-findings: ${msg}\n`); process.exit(1); };

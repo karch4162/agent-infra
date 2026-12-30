@@ -6,7 +6,7 @@
 # Obsidian community stub notes (communities/), appends a wiki/log.md entry, and
 # commits. Push is left to you.
 #
-# The VAULT is resolved from $BRAIN_ROOT (this plugin's neutral contract var),
+# The VAULT is the cwd project's binding, else $BRAIN_ROOT (lib/vault.sh),
 # falling back to $CLAUDE_PROJECT_DIR then the current dir — the script lives in the
 # plugin, NOT inside the vault, so it cannot derive the vault from its own location.
 #
@@ -104,7 +104,9 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-VAULT="${BRAIN_ROOT:-${CLAUDE_PROJECT_DIR:-$PWD}}"
+# shellcheck source=lib/vault.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/vault.sh"
+resolve_vault "error"
 
 # Where the covered repos are checked out — explicit REPOS_DIR, else auto-detect the two
 # common layouts (repos one or two levels above the vault). No fixed-layout assumption.

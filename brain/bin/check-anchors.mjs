@@ -19,7 +19,7 @@
 // the weekly freshness report can never disagree about whether an anchor
 // resolves. Two implementations of one resolver is the defect.
 //
-// The VAULT is resolved from $BRAIN_ROOT (this plugin's neutral contract var),
+// The VAULT is the cwd project's binding, else $BRAIN_ROOT (lib/vault.mjs),
 // falling back to $CLAUDE_PROJECT_DIR then the current dir — the script lives in
 // the plugin, NOT inside the vault, so it cannot derive the vault from its own
 // location.
@@ -67,11 +67,12 @@
 import { readFileSync, readdirSync, existsSync, statSync } from 'node:fs';
 import { join, relative, isAbsolute, resolve } from 'node:path';
 import { buildAnchorContext, classifyAnchors, parseFrontmatter, malformedEnums } from './anchors.mjs';
+import { scriptVault } from './lib/vault.mjs';
 
 const argv = process.argv.slice(2);
 const argVal = (flag) => (argv.indexOf(flag) >= 0 ? argv[argv.indexOf(flag) + 1] : undefined);
 
-const VAULT = argVal('--vault') || process.env.BRAIN_ROOT || process.env.CLAUDE_PROJECT_DIR || process.cwd();
+const VAULT = argVal('--vault') || scriptVault();
 const targets = argv.filter((a, i) => !a.startsWith('--') && argv[i - 1] !== '--vault');
 
 const ok = (line, extra = []) => {

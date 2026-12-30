@@ -21,6 +21,7 @@ unset BRAIN_ROOT CLAUDE_PROJECT_DIR BRAIN_UNATTENDED  # a runner may export the 
 
 TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$TEST_DIR/.." && pwd)"
+cd /  # outside this checkout, whose own vault binding beats BRAIN_ROOT (INNOV-516)
 
 PASSED=0
 FAILED=0
@@ -60,6 +61,7 @@ mk_install() { # installed_version clone_version
   PLUG="$BOX/cache/agent-infra/brain/$1"
   mkdir -p "$PLUG/.claude-plugin" "$CFG/plugins/marketplaces/agent-infra/brain/.claude-plugin"
   cp -R "$REPO_ROOT/brain/bin" "$PLUG/bin"
+  cp -R "$REPO_ROOT/brain/core" "$PLUG/core"
   printf '{ "name": "brain", "version": "%s" }\n' "$1" >"$PLUG/.claude-plugin/plugin.json"
   if [[ -n "${2:-}" ]]; then
     cat >"$CFG/plugins/installed_plugins.json" <<JSON

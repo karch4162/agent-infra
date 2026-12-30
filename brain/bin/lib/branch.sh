@@ -21,7 +21,7 @@
 # they lived inside vault-commit.sh, and that global is deliberately kept rather
 # than turned into a parameter — "verbatim" is what makes the extraction provably
 # behaviour-preserving. Both callers resolve $VAULT identically
-# ($BRAIN_ROOT -> $CLAUDE_PROJECT_DIR -> $PWD) before sourcing this file.
+# (resolve_vault, lib/vault.sh) before sourcing this file.
 #
 # This file defines functions and nothing else: no `set`, no top-level work, no
 # output. It is sourced, never executed.

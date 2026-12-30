@@ -38,6 +38,7 @@ unset BRAIN_ROOT CLAUDE_PROJECT_DIR  # never the real vault; see test-suite-isol
 
 TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$TEST_DIR/.." && pwd)"
+cd /  # outside this checkout, whose own vault binding beats BRAIN_ROOT (INNOV-516)
 VERSION_CHECK="$REPO_ROOT/brain/bin/check-plugin-version.sh"
 ALLOW_CHECK="$REPO_ROOT/brain/bin/check-allowlist.sh"
 VAULT_COMMIT="$REPO_ROOT/brain/bin/vault-commit.sh"
@@ -546,6 +547,7 @@ fi
 mk_gvault "$(cat "$GI_TEMPLATE")"
 mkdir -p "$BOX/plug/bin" "$BOX/plug/templates"
 cp "$GI_CHECK" "$BOX/plug/bin/check-gitignore.sh"
+mkdir -p "$BOX/plug/bin/lib"; printf '. "%s"\n' "$REPO_ROOT/brain/bin/lib/vault.sh" >"$BOX/plug/bin/lib/vault.sh"
 grep -v '^# doctor:required' "$GI_TEMPLATE" >"$BOX/plug/templates/gitignore"
 ( unset CLAUDE_PROJECT_DIR
   BRAIN_ROOT="$VAULT" bash "$BOX/plug/bin/check-gitignore.sh"
@@ -1177,6 +1179,7 @@ assert_prefix "drift/no-claude-md-skipped" "TEMPLATE-DRIFT: SKIPPED - vault has 
 mk_dvault ''
 mkdir -p "$BOX/plug/bin" "$BOX/plug/templates"
 cp "$DRIFT_CHECK" "$BOX/plug/bin/"
+mkdir -p "$BOX/plug/bin/lib"; printf '. "%s"\n' "$REPO_ROOT/brain/bin/lib/vault.sh" >"$BOX/plug/bin/lib/vault.sh"
 tr -d '\r' <"$TPL" | sed 's/^## The 3-step query rule/## Query rule/; s/^## What the graph does not see/## Blind spots/' >"$BOX/plug/templates/CLAUDE.brain.md"
 DRIFT_SCRIPT="$BOX/plug/bin/check-template-drift.sh" run_drift
 assert_eq "drift/no-sections-exit-0" "0" "$STATUS" "$(evidence)"

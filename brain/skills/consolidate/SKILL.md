@@ -14,7 +14,7 @@ The wiki concept graph already clusters notes (graphify Louvain), `/brain:label`
 
 **Louvain is a candidate generator, not judgment.** It can cluster by technology instead of domain and miss a repo a human would include. Everything this skill writes is a **draft** for `/brain:promote`, the PR gate. Never present it as automatic synthesis.
 
-Resolve the vault root as `$BRAIN_ROOT` (else the current project dir / cwd). Same host-session pattern as `/brain:label`: the bundled script decides the mechanical parts, **you** write the prose, keyless.
+**Resolve the vault root first (INNOV-516):** run `node "${CLAUDE_PLUGIN_ROOT}/bin/brain.mjs" status --project .` from the project directory and take the `path` it prints, **not `$BRAIN_ROOT`**. A project's own binding beats a machine-wide `BRAIN_ROOT`; when the two disagree the command says `VAULT: binding ... overrides BRAIN_ROOT=...` on stderr, and you relay that line. `No vault binding` means the current project dir is the vault, provided it holds a `wiki/`. On any other `error`, stop and relay it: never fall back to `$BRAIN_ROOT`. `<vault>` below is that path. `<repos>` is the `reposDir` it prints, **not `$REPOS_DIR`**, which can belong to the overridden vault. **Prefix every bundled script call with `BRAIN_ROOT=<vault> REPOS_DIR=<repos>`**, both every time ("with `BRAIN_ROOT=<vault>` set" below means the pair), because from any other directory, the vault root included, the machine-wide values can still name a different vault. When no `reposDir` is printed, pass `REPOS_DIR=` empty so the scripts detect the checkouts, and read `<repos>` in a path as the folder that holds them. Same host-session pattern as `/brain:label`: the bundled script decides the mechanical parts, **you** write the prose, keyless.
 
 ## Hard rules
 
@@ -28,7 +28,7 @@ Resolve the vault root as `$BRAIN_ROOT` (else the current project dir / cwd). Sa
 
 0. **Open a session record first, before any file work.** On the vault's default branch, `--start` creates the working branch:
    ```bash
-   bash "${CLAUDE_PLUGIN_ROOT}/bin/session.sh" --start consolidate   # from the vault root, or with BRAIN_ROOT=<vault> set
+   bash "${CLAUDE_PLUGIN_ROOT}/bin/session.sh" --start consolidate   # with BRAIN_ROOT=<vault> set
    ```
    - **`SESSION: OK`**: go on.
    - **`SESSION: WARN`**: go on, and relay the line to the user **verbatim**.
@@ -90,7 +90,7 @@ Resolve the vault root as `$BRAIN_ROOT` (else the current project dir / cwd). Sa
 
 7. **Close the session record**, on every path including usage-only:
    ```bash
-   bash "${CLAUDE_PLUGIN_ROOT}/bin/session.sh" --end   # from the vault root, or with BRAIN_ROOT=<vault> set
+   bash "${CLAUDE_PLUGIN_ROOT}/bin/session.sh" --end   # with BRAIN_ROOT=<vault> set
    ```
 
 ## Notes

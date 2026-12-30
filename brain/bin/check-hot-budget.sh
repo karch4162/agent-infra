@@ -15,7 +15,7 @@
 # its own 1.5x (~750 words) backstop for vaults nobody has saved in a while —
 # that check fires far later and on purpose; this one is the gate.
 #
-# The VAULT is resolved from $BRAIN_ROOT (this plugin's neutral contract var),
+# The VAULT is the cwd project's binding, else $BRAIN_ROOT (lib/vault.sh),
 # falling back to $CLAUDE_PROJECT_DIR then the current dir — the script lives in
 # the plugin, NOT inside the vault, so it cannot derive the vault from its own
 # location.
@@ -45,7 +45,9 @@
 # a file that isn't there to be over budget.
 set -uo pipefail
 
-VAULT="${BRAIN_ROOT:-${CLAUDE_PROJECT_DIR:-$PWD}}"
+# shellcheck source=lib/vault.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/vault.sh"
+resolve_vault "HOT-BUDGET: REFUSED"
 HOT="$VAULT/wiki/hot.md"
 
 DEFAULT_BUDGET=500

@@ -35,7 +35,7 @@
 //   node check-governance.mjs --doctor               the working tree's brain.json
 //   node check-governance.mjs --print-codeowners     CODEOWNERS lines from `areas`
 //
-// The vault is $BRAIN_ROOT, else $CLAUDE_PROJECT_DIR, else the cwd.
+// The vault is the cwd project's binding, else $BRAIN_ROOT, else $CLAUDE_PROJECT_DIR, else the cwd.
 //
 // Contract: the first line starts with "GOVERNANCE: <verdict>".
 //   --policy/--tree  OK (exit 0) | REFUSED (exit 1)
@@ -48,8 +48,9 @@ import { readFileSync, existsSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { noteTags } from './anchors.mjs';
+import { scriptVault } from './lib/vault.mjs';
 
-const VAULT = process.env.BRAIN_ROOT || process.env.CLAUDE_PROJECT_DIR || process.cwd();
+const VAULT = scriptVault('GOVERNANCE: REFUSED -');
 const ACCESS = ['internal', 'restricted'];
 const UNSCANNED = /^(brain\.json$|graphify\/|graphify-out\/)/;
 const AREA = /^[A-Za-z0-9._-]+$/;

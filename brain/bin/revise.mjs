@@ -7,7 +7,7 @@
 // the evidence (logs/verify-findings.json). This turns it into body edits a person
 // approves, applies only those, and bumps last_verified once a re-check holds.
 //
-// Usage (vault = --vault, else $BRAIN_ROOT, else $CLAUDE_PROJECT_DIR, else cwd):
+// Usage (vault = --vault, else the project binding, else $BRAIN_ROOT, else $CLAUDE_PROJECT_DIR, else cwd):
 //   node revise.mjs queue [--note wiki/x.md]
 //   node revise.mjs apply <edits.jsonl> [--dry-run]
 //   node revise.mjs bump <wiki/x.md> [...]
@@ -51,6 +51,7 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { parseFrontmatter, buildAnchorContext } from './anchors.mjs';
+import { scriptVault } from './lib/vault.mjs';
 
 const FINDINGS = 'logs/verify-findings.json';
 const SUBTYPES = { 'line-drift': 'drift', 'side-claim': 'claim' };
@@ -172,7 +173,7 @@ function changedLines(before, after) {
 
 function main(argv) {
   const val = (flag) => (argv.indexOf(flag) >= 0 ? argv[argv.indexOf(flag) + 1] : undefined);
-  const vault = val('--vault') || process.env.BRAIN_ROOT || process.env.CLAUDE_PROJECT_DIR || process.cwd();
+  const vault = val('--vault') || scriptVault();
   const pos = argv.filter((a, i) => !a.startsWith('--') && !['--vault', '--note'].includes(argv[i - 1]));
   const [mode, ...args] = pos;
   const die = (msg) => { process.stderr.write(`revise: ${msg}\n`); process.exit(2); };

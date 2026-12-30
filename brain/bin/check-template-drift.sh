@@ -32,7 +32,9 @@ set -uo pipefail
 
 [[ $# -eq 0 ]] || { echo "TEMPLATE-DRIFT: SKIPPED - unknown argument '$1'"; exit 0; }
 
-VAULT="${BRAIN_ROOT:-${CLAUDE_PROJECT_DIR:-$PWD}}"
+# shellcheck source=lib/vault.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/vault.sh"
+resolve_vault "TEMPLATE-DRIFT: SKIPPED" 0
 SELF_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && { pwd -W 2>/dev/null || pwd; })"
 
 command -v node >/dev/null 2>&1 || { echo "TEMPLATE-DRIFT: SKIPPED - node is not on PATH"; exit 0; }

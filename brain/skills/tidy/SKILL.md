@@ -12,7 +12,7 @@ In Codex, GitHub Copilot CLI, Grok Build, Grok Bot, or a project using a .brain/
 
 Companion to `/brain:freshness`. Freshness produces the review queue; tidy turns the **mechanical, non-destructive** subset into one proposed batch, gets a single approval, and applies it. Per POC §8 the human stays in the loop — tidy just moves the gate from "85 individual decisions" to "one review of a diff."
 
-Resolve the vault root as `$BRAIN_ROOT` (else the current project dir / cwd).
+**Resolve the vault root first (INNOV-516):** run `node "${CLAUDE_PLUGIN_ROOT}/bin/brain.mjs" status --project .` from the project directory and take the `path` it prints, **not `$BRAIN_ROOT`**. A project's own binding beats a machine-wide `BRAIN_ROOT`; when the two disagree the command says `VAULT: binding ... overrides BRAIN_ROOT=...` on stderr, and you relay that line. `No vault binding` means the current project dir is the vault, provided it holds a `wiki/`. On any other `error`, stop and relay it: never fall back to `$BRAIN_ROOT`. `<vault>` below is that path. `<repos>` is the `reposDir` it prints, **not `$REPOS_DIR`**, which can belong to the overridden vault. **Prefix every bundled script call with `BRAIN_ROOT=<vault> REPOS_DIR=<repos>`**, both every time ("with `BRAIN_ROOT=<vault>` set" below means the pair), because from any other directory, the vault root included, the machine-wide values can still name a different vault. When no `reposDir` is printed, pass `REPOS_DIR=` empty so the scripts detect the checkouts, and read `<repos>` in a path as the folder that holds them.
 
 **Hard limits — never crossed, regardless of what the report says:**
 - Never delete or archive a note.
@@ -26,7 +26,7 @@ Resolve the vault root as `$BRAIN_ROOT` (else the current project dir / cwd).
 On the vault's protected/default branch `--start` **creates the working branch**, so it must run before anything is read or written: step 4 branches and commits, and a branch change made later would invalidate every check that preceded it. It also publishes the fact that this session is live, so a concurrent brain command can see you.
 
 ```bash
-bash "${CLAUDE_PLUGIN_ROOT}/bin/session.sh" --start tidy   # from the vault root, or with BRAIN_ROOT=<vault> set
+bash "${CLAUDE_PLUGIN_ROOT}/bin/session.sh" --start tidy   # with BRAIN_ROOT=<vault> set
 ```
 
 - **Exit `0`, first line `SESSION: OK` →** recorded, and you are on a working branch. Keep the second line (`pin: <branch>:<sha>`); step 4 commits with it. Go on to step 1.
@@ -84,7 +84,7 @@ Apply step 3's batch first (step 4.1–4.2), then turn what is left into questio
 ```bash
 F="$(mktemp)"; Q="$(mktemp)"; A="$(mktemp)"
 node "${CLAUDE_PLUGIN_ROOT}/bin/freshness.mjs" --json > "$F"                 # writes no logs/ report
-node "${CLAUDE_PLUGIN_ROOT}/bin/tidy-decide.mjs" questions "$F" > "$Q"   # from the vault root, or with BRAIN_ROOT=<vault> set
+node "${CLAUDE_PLUGIN_ROOT}/bin/tidy-decide.mjs" questions "$F" > "$Q"   # with BRAIN_ROOT=<vault> set
 ```
 
 Each line of `$Q` is one question: `{id, group, header, question, options: [{label, description, apply}], other}`, already 2–4 options with real candidates first (rename history, same-named files in other registered repos, paths the note names, `/brain:verify`'s saved evidence; similar or area-common tags; current stubs ranked by member overlap with the deleted one). Ask them with `AskUserQuestion`, **4 per call, one group at a time** (`tag-pair`, then `tag`, then `anchor`, then `link`), passing `header`, `question` and each option's `label`/`description` through unchanged. Do not invent options; "Other" is added for you.
@@ -107,7 +107,7 @@ It prints `TIDY-DECIDE: <n> applied, <n> refused, <n> left, <n> unanswered`, the
 ### 5. Close the session record
 
 ```bash
-bash "${CLAUDE_PLUGIN_ROOT}/bin/session.sh" --end   # from the vault root, or with BRAIN_ROOT=<vault> set
+bash "${CLAUDE_PLUGIN_ROOT}/bin/session.sh" --end   # with BRAIN_ROOT=<vault> set
 ```
 
 Run it once the PR is open — or on any early exit (nothing auto-fixable, no approval). A lingering record only costs a spurious `SESSION: WARN` next time, but tidiness is cheap.

@@ -17,19 +17,19 @@ error 4395`) and the launcher breaks — "points at a venv that no longer exists
 graphify.__main__` / "failed to canonicalize script path". The §6.1 grep fallback keeps the agent
 answering, but the graph's value is lost until repaired. This command finds and fixes that class.
 
-Resolve the vault as `$BRAIN_ROOT` (else cwd). **Pinned graphify version: `0.9.79`**, with its wheel sha256, in `bin/install-graphify.sh` — the one place both `/brain:init` and R1 read; bump deliberately there.
+**Resolve the vault root first (INNOV-516):** run `node "${CLAUDE_PLUGIN_ROOT}/bin/brain.mjs" status --project .` from the project directory and take the `path` it prints, **not `$BRAIN_ROOT`**. A project's own binding beats a machine-wide `BRAIN_ROOT`; when the two disagree the command says `VAULT: binding ... overrides BRAIN_ROOT=...` on stderr, and you relay that line. `No vault binding` means the current project dir is the vault, provided it holds a `wiki/`. On any other `error`, stop and relay it: never fall back to `$BRAIN_ROOT`. `<vault>` below is that path. `<repos>` is the `reposDir` it prints, **not `$REPOS_DIR`**, which can belong to the overridden vault. **Prefix every bundled script call with `BRAIN_ROOT=<vault> REPOS_DIR=<repos>`**, both every time ("with `BRAIN_ROOT=<vault>` set" below means the pair), because from any other directory, the vault root included, the machine-wide values can still name a different vault. When no `reposDir` is printed, pass `REPOS_DIR=` empty so the scripts detect the checkouts, and read `<repos>` in a path as the folder that holds them. Here only, a vault that `status` rejects for a missing file is still checked: use the path you know and let the checks below report it. **Pinned graphify version: `0.9.79`**, with its wheel sha256, in `bin/install-graphify.sh` — the one place both `/brain:init` and R1 read; bump deliberately there.
 
 ## Checks — run all, print a ✅/⚠️/❌ table, then offer the matching repair per ❌
 
 1. **graphify CLI present & runnable** — `command -v graphify` and `graphify --version` exits 0 with a version. A traceback / `ModuleNotFoundError` / "failed to canonicalize" ⇒ **broken launcher** → R1.
 2. **`/graphify` skill registered** — `~/.claude/skills/graphify/SKILL.md` exists. The CLI and skill install separately; a CLI-only machine passes check 1 but `/brain:save` can't build the wiki concept graph (its keyless path runs through the *skill*). Missing → R2.
 3. **CLI vs skill version** — compare `graphify --version` to `~/.claude/skills/graphify/.graphify_version`. Mismatch (CLI auto-upgraded, skill didn't) → R2. (Skip if check 2 failed — register first.)
-4. **Vault binding** — `$BRAIN_ROOT` set and points at a dir containing `wiki/`? Unset/missing ⇒ tell the user to run `/brain:init` (don't guess).
+4. **Vault binding** — does `node "${CLAUDE_PLUGIN_ROOT}/bin/brain.mjs" status --project .` print a `path` containing `wiki/`? `No vault binding`, or a binding that does not resolve, ⇒ tell the user to run `/brain:init` (don't guess).
 4b. **Vault self-binding** — does the **vault's own** `.claude/settings.local.json` carry an `env` block with `BRAIN_ROOT` + `REPOS_DIR`? `/brain:init` binds the *project*; the vault needs the same block, because `/brain:freshness`, `/brain:tidy` and `/brain:save` are typically run **from the vault**, where the project's settings don't apply. Missing ⇒ the freshness scan silently auto-detects (probing only `vault/..` and `vault/../..`) and mis-resolves every `source:` anchor — it reports a plausible number with no error, so this failure is invisible until someone acts on the bad queue. Missing or pointing at a dir that contains none of the `graphify/` mirror names → **R5**.
 4c. **Sub-path aliases in `repos.json`** — entries that have a `subPath` **and** no matching `graphify/` mirror folder are *aliases* (a directory inside some repo), not repos. Each alias **globally reserves its first segment**: every anchor in the vault starting with that segment resolves into the alias's repo, whatever area the note lives in — and if a same-named file exists there, it verifies GREEN against the wrong repo. **List them** with the repo they point into (e.g. `docs/ → repo-b`, `lib/ → repo-a`) so the operator knows which segments are reserved; call out generic ones every repo has (`lib`, `docs`, `scripts`, `src`). ⚠️ **informational, no repair** — aliases are load-bearing (they make anchors machine-independent) and freshness cross-checks each note's area against the resolved repo's remote; the point is that new aliases get added *deliberately*, knowing the reserved segment.
 4d. **Reference branches in `repos.json` (INNOV-366)** — entries that share one remote (the `hub-*` shape) each carry their own optional `branch`, and `sync-graph.sh`'s publish gate reads each independently. **Run the script, don't reason about it:**
    ```bash
-   node "${CLAUDE_PLUGIN_ROOT}/bin/resolve-repos.mjs" --vault "$BRAIN_ROOT" --check-branches
+   node "${CLAUDE_PLUGIN_ROOT}/bin/resolve-repos.mjs" --vault "<vault>" --check-branches
    ```
    Always exits `0`; relay each line **verbatim** and branch on the **first token**:
    - **`BRANCHES: OK` →** ✅ every remote's entries agree, no rejected values.
@@ -40,7 +40,7 @@ Resolve the vault as `$BRAIN_ROOT` (else cwd). **Pinned graphify version: `0.9.7
    Skip if check 4 failed.
 4e. **Covered repos missing from `repos.json` (INNOV-514)** — a repo with a `CLAUDE.md` scope row or a published `graphify/<name>/` mirror but no entry: its `source:` anchors cannot resolve and the CI mirror workflow never rebuilds it, both silently. **Run the script, don't reason about it:**
    ```bash
-   node "${CLAUDE_PLUGIN_ROOT}/bin/resolve-repos.mjs" --vault "$BRAIN_ROOT" --check-entries
+   node "${CLAUDE_PLUGIN_ROOT}/bin/resolve-repos.mjs" --vault "<vault>" --check-entries
    ```
    Always exits `0`; relay each line **verbatim** and branch on the **first token**:
    - **`REPOS-ENTRIES: OK` →** ✅ every covered repo is listed.
@@ -84,7 +84,7 @@ Resolve the vault as `$BRAIN_ROOT` (else cwd). **Pinned graphify version: `0.9.7
    Why it matters: measured 2026-08-06, the author's own install was **0.2.19 against a 0.2.22 source** — missing `vault-commit.sh`, `write-hot.sh`, `check-hot-budget.sh`, `label-guard.mjs` and `check-anchors.mjs`. **Nine shipped fixes were not running**, and INNOV-265 was very likely filed against an already-fixed defect for exactly this reason. A stale install doesn't misbehave; it behaves like an older, worse version of itself, silently.
 8. **Vault allowlist covers the write set** — a `.saveinclude` missing a path a shipped command commits means that command does its file work and then `vault-commit.sh` refuses to commit it: the work lands on disk, the commit never happens. Every vault created before `0.2.22` has this (`graphify/` was never allowlisted, because `sync-graph.sh` used to run its own `git add`).
    ```bash
-   bash "${CLAUDE_PLUGIN_ROOT}/bin/check-allowlist.sh"   # from the vault root, or with BRAIN_ROOT=<vault> set
+   bash "${CLAUDE_PLUGIN_ROOT}/bin/check-allowlist.sh"   # with BRAIN_ROOT=<vault> set
    ```
    - **Exit `0` (`ALLOWLIST: OK`) →** ✅.
    - **Exit `1` (`ALLOWLIST: INCOMPLETE`) →** ❌ → **R7**. The script names each missing path *and which command needs it*; relay that, don't re-derive it.
@@ -94,7 +94,7 @@ Resolve the vault as `$BRAIN_ROOT` (else cwd). **Pinned graphify version: `0.9.7
    **The required set is not listed here, deliberately.** It comes from `vault-commit.sh --print-required`, which is where the enforcement lives. A second copy in this skill would be the INNOV-274 defect, drifting in the most useless direction: this checker would go stale exactly when a newly-committed path made it matter.
 9. **Vault .gitignore carries the plugin's entries** — `/brain:init` only creates governance files that are *missing* (correctly — they carry user content), so a vault's `.gitignore` is frozen at scaffold time and never receives template additions. Concrete instance: the template gained `.brain/` in `0.2.24`, but every vault scaffolded before then shows machine-local session state as untracked — or gets it committed and shared between machines.
    ```bash
-   bash "${CLAUDE_PLUGIN_ROOT}/bin/check-gitignore.sh"                # from the vault root, or with BRAIN_ROOT=<vault> set
+   bash "${CLAUDE_PLUGIN_ROOT}/bin/check-gitignore.sh"                # with BRAIN_ROOT=<vault> set
    bash "${CLAUDE_PLUGIN_ROOT}/bin/check-gitignore.sh" --attributes   # the same check for .gitattributes (INNOV-389)
    ```
    The second run checks `.gitattributes` for `wiki/log.md merge=union`, which keeps both sides' lines when two saves append to the log. Without it, `/brain:save`'s freshness merge conflicts on `log.md`. `land-save.sh` unions it either way. Report the two runs as one check, ❌ if either fails.
@@ -105,7 +105,7 @@ Resolve the vault as `$BRAIN_ROOT` (else cwd). **Pinned graphify version: `0.9.7
    **The required set is not listed here, deliberately.** It is parsed from the `# doctor:required` markers in `templates/gitignore` — the template IS the one definition (check 8's rule, same rationale).
 10. **Wiki concept-graph staleness (INNOV-286)** — `/brain:save` step 5c gates its refresh on notes changed *that session*, so staleness accumulates invisibly across sessions (recorded incident: 2 session-changed notes, 517 documents behind, step reported green).
     ```bash
-    bash "${CLAUDE_PLUGIN_ROOT}/bin/check-concept-graph.sh"   # from the vault root, or with BRAIN_ROOT=<vault> set
+    bash "${CLAUDE_PLUGIN_ROOT}/bin/check-concept-graph.sh"   # with BRAIN_ROOT=<vault> set
     ```
     - **Exit `0` (`CONCEPT-GRAPH: OK`) →** ✅, quote the line — it carries the count.
     - **The `semantic cache:` line (INNOV-471)** follows OK and STALE. Quote it. `semantic cache: MISSING` → ⚠️ even beside an OK: `wiki/graphify-out/cache/semantic/` is gone, so the next `/brain:save` 5c build re-extracts every note. No scripted repair; it rebuilds on the next 5c. `wiki/graphify-out/` is gitignored but **not** safe to delete, so never suggest removing it.
@@ -130,7 +130,7 @@ Resolve the vault as `$BRAIN_ROOT` (else cwd). **Pinned graphify version: `0.9.7
     - **A `STALE-MARKETPLACE: WARN` line (on any exit; not when node is missing, INNOV-336) →** ⚠️ **advisory, no scripted repair** — a second brain-family marketplace is registered (e.g. `tray-brain-marketplace` after the fork was archived) with no plugin live from it. Inert today, but it never updates and a later enable brings back a shadow. Relay it **verbatim**; it names the registration and the `claude plugin marketplace remove` command. Never run it for the user: it touches global config.
 13. **Vault command prefix (INNOV-318)** — the vault's `CLAUDE.md` naming a brain-family namespace other than the installed one (`/tray-brain:save` under a `brain` install).
     ```bash
-    bash "${CLAUDE_PLUGIN_ROOT}/bin/check-command-prefix.sh"   # from the vault root, or with BRAIN_ROOT=<vault> set
+    bash "${CLAUDE_PLUGIN_ROOT}/bin/check-command-prefix.sh"   # with BRAIN_ROOT=<vault> set
     ```
     - **Exit `0` (`COMMAND-PREFIX: OK`) →** ✅.
     - **Exit `1` (`COMMAND-PREFIX: STALE`) →** ❌ → **R10**. Relay verbatim.
@@ -143,14 +143,14 @@ Resolve the vault as `$BRAIN_ROOT` (else cwd). **Pinned graphify version: `0.9.7
     - **Exit `1` (`EGRESS: WARN <file:line>`) →** ⚠️ **no scripted repair** — the installed plugin itself invokes an LLM subcommand. Relay each line **verbatim** and file it as a plugin finding; never edit the plugin cache. `tests/test-egress-gate.sh` runs the same script in CI, so this should only fire on a hand-edited install.
 15. **Area governance (INNOV-297)** — the vault's committed `brain.json` declares per-area access tiers (`areas.<area>.access`: `internal` | `restricted`, plus `owner`), `restrictedTags` and `deniedPatterns`. `vault-commit.sh` and `land-save.sh` enforce them on every commit through `bin/check-governance.mjs`. A tier is **a declaration and a write gate, not a read control**: git has no per-path read ACL, so every collaborator reads every area. An area whose tier exceeds what all of them may read belongs in its own repo.
     ```bash
-    node "${CLAUDE_PLUGIN_ROOT}/bin/check-governance.mjs" --doctor   # from the vault root, or with BRAIN_ROOT=<vault> set
+    node "${CLAUDE_PLUGIN_ROOT}/bin/check-governance.mjs" --doctor   # with BRAIN_ROOT=<vault> set
     ```
     - **Exit `0` (`GOVERNANCE: OK`) →** ✅, quote the line. No `brain.json` is OK: nothing is declared.
     - **Exit `0` (`GOVERNANCE: WARN`) →** ⚠️ **no scripted repair**, relay each line **verbatim**. An area with no `owner` is a finding, never a refusal. A trusted note that already carries a restricted tag outside a `restricted` area will be refused the next time a commit touches it. A missing or stale `.github/CODEOWNERS` line: generate the lines with `node "${CLAUDE_PLUGIN_ROOT}/bin/check-governance.mjs" --print-codeowners` and commit them through a PR. CODEOWNERS routes review of an area to its owner; it is not a read control either.
     - **Exit `1` (`GOVERNANCE: INVALID`) →** ❌ **every vault commit refuses until it is fixed** (the gate fails closed). Relay verbatim; the fix is a `brain.json` edit through a PR. Skip this check if check 4 failed.
 16. **Vault graph guidance vs the template (INNOV-483)** — `/brain:init` copies `templates/CLAUDE.brain.md` into a new vault only, so later graph-guidance changes (INNOV-427's indexed layouts, INNOV-452's INFERRED-edge rule) never reach an existing vault's `CLAUDE.md`. This compares the template's `## The 3-step query rule` and `## What the graph does not see` sections with the vault, passage by passage, and names each template passage the vault lacks or words differently. Lines the vault added are not drift; the "How to query the graph" list is not compared, because vaults localise its examples.
     ```bash
-    bash "${CLAUDE_PLUGIN_ROOT}/bin/check-template-drift.sh"   # from the vault root, or with BRAIN_ROOT=<vault> set
+    bash "${CLAUDE_PLUGIN_ROOT}/bin/check-template-drift.sh"   # with BRAIN_ROOT=<vault> set
     ```
     - **Exit `0` (`TEMPLATE-DRIFT: OK`) →** ✅, quote the line.
     - **Exit `1` (`TEMPLATE-DRIFT: DRIFTED`) →** ⚠️ → **R11**. Relay verbatim.

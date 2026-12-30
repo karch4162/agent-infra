@@ -12,7 +12,7 @@ In Codex, GitHub Copilot CLI, Grok Build, Grok Bot, or a project using a .brain/
 
 Companion to `/brain:verify`. Verify never edits a trusted note's body, so a note that is right in substance but cites a moved line (`line-drift`) or makes one wrong secondary claim (`side-claim`) stays wrong, and stays stale, because verify will not bump a note whose body cites the wrong thing. Revise reads verify's saved evidence from `logs/verify-findings.json`, proposes the smallest body edit for each, applies only what a person approves, re-checks the note against code, and ships one PR.
 
-Resolve the vault root as `$BRAIN_ROOT` (else the current project dir / cwd).
+**Resolve the vault root first (INNOV-516):** run `node "${CLAUDE_PLUGIN_ROOT}/bin/brain.mjs" status --project .` from the project directory and take the `path` it prints, **not `$BRAIN_ROOT`**. A project's own binding beats a machine-wide `BRAIN_ROOT`; when the two disagree the command says `VAULT: binding ... overrides BRAIN_ROOT=...` on stderr, and you relay that line. `No vault binding` means the current project dir is the vault, provided it holds a `wiki/`. On any other `error`, stop and relay it: never fall back to `$BRAIN_ROOT`. `<vault>` below is that path. `<repos>` is the `reposDir` it prints, **not `$REPOS_DIR`**, which can belong to the overridden vault. **Prefix every bundled script call with `BRAIN_ROOT=<vault> REPOS_DIR=<repos>`**, both every time ("with `BRAIN_ROOT=<vault>` set" below means the pair), because from any other directory, the vault root included, the machine-wide values can still name a different vault. When no `reposDir` is printed, pass `REPOS_DIR=` empty so the scripts detect the checkouts, and read `<repos>` in a path as the folder that holds them.
 
 **Hard limits. Never cross these:**
 - **No edit without approval.** Line-drift edits may be approved as one group; every side-claim edit is approved per note.
@@ -28,7 +28,7 @@ Arguments: an optional note path (`wiki/…/x.md`) limits the run to that note.
 ### 0. Open a session record, before any file work
 
 ```bash
-bash "${CLAUDE_PLUGIN_ROOT}/bin/session.sh" --start revise   # from the vault root, or with BRAIN_ROOT=<vault> set
+bash "${CLAUDE_PLUGIN_ROOT}/bin/session.sh" --start revise   # with BRAIN_ROOT=<vault> set
 ```
 
 Handle `SESSION: OK` / `WARN` / `REFUSED` exactly as `/brain:verify` step 0 does: keep the `pin:` line for step 6, relay a `WARN` or `REFUSED` line **verbatim**, and on `REFUSED` stop and change nothing.
@@ -37,7 +37,7 @@ Handle `SESSION: OK` / `WARN` / `REFUSED` exactly as `/brain:verify` step 0 does
 
 ```bash
 Q="$(mktemp)"
-node "${CLAUDE_PLUGIN_ROOT}/bin/revise.mjs" queue [--note <wiki/x.md>] > "$Q"   # from the vault root, or with BRAIN_ROOT=<vault> set
+node "${CLAUDE_PLUGIN_ROOT}/bin/revise.mjs" queue [--note <wiki/x.md>] > "$Q"   # with BRAIN_ROOT=<vault> set
 ```
 
 Each line is one could-not-tell record: `{note, kind: "drift"|"claim", subtype, reason, blob, drift?, evidence, stale}`. A line with `skip` (status-marked, draft, gone) is listed and left. `{note, norecord: true}` means verify never judged that note this way: run `/brain:verify` on it first, or dispatch verify's claim brief (step 4) and record the verdict, then start again. Empty queue → say so, close the session (step 7), stop.
@@ -111,7 +111,7 @@ Then the skipped (person said skip), refused, stale-and-re-derived, blocked (ope
 ### 7. Close the session record
 
 ```bash
-bash "${CLAUDE_PLUGIN_ROOT}/bin/session.sh" --end   # from the vault root, or with BRAIN_ROOT=<vault> set
+bash "${CLAUDE_PLUGIN_ROOT}/bin/session.sh" --end   # with BRAIN_ROOT=<vault> set
 ```
 
 Run it once the PR is open, or on any early exit.

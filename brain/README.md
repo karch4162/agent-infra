@@ -237,7 +237,8 @@ Once layer 1 is in place, a vault currently running "protected `main` + required
 - Node (for the `bin/*.mjs` scripts and the hook), Bash (for `sync-graph.sh`), git.
   `sync-graph.sh` shells out to Node twice — `label-guard.mjs` before the report copy
   and `build-community-notes.mjs` after it — so with no Node the graph still mirrors
-  but the vault-side report is deliberately left untouched.
+  but the vault-side report is deliberately left untouched. In a project
+  with its own vault binding the scripts refuse without Node, since only Node can read it.
 
 ## Troubleshooting
 
@@ -260,7 +261,9 @@ Avoid by keeping graphify **pinned** (so its import stays healthy and the auto-u
 ## Contracts (frozen — consumers depend on these)
 
 - **`BRAIN_ROOT`** — the neutral env var pointing at a project's target vault. Scripts resolve the
-  vault from `$BRAIN_ROOT` (→ `$CLAUDE_PROJECT_DIR` → cwd). A consumer-namespaced name
+  vault as `brain.mjs` does (INNOV-516): the project's own binding, then `$BRAIN_ROOT`
+  (→ `$CLAUDE_PROJECT_DIR` → cwd). In a bound project `BRAIN_ROOT` counts only when it is a
+  checkout of the bound vault; otherwise the binding wins, with a `VAULT:` line on stderr. A consumer-namespaced name
   (e.g. `AI_AGENT_MANAGER_BRAIN_ROOT`) is the inverted-ownership anti-pattern (§16.1).
 - **`graphify-out/graph.json` presence** — the detection signal the graph-before-grep hook and any
   consumer's read-path key off. Don't change without a Track B handshake (§17.1).

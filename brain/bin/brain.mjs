@@ -72,7 +72,7 @@ try {
     const vault = resolveVault(options);
     const session = options.session ? getSession(vault, options.session) : null;
     const target = session ? { ...vault, path: session.path } : vault;
-    if (command === 'status') result = vaultStatus(target);
+    if (command === 'status') result = { ...vaultStatus(target), reposDir: vault.reposDir };
     else if (command === 'graph') {
       // INNOV-415: never write the base checkout. No --session starts a managed one; the
       // caller keeps using the returned id for the rest of the conversation.
@@ -121,7 +121,7 @@ try {
     }
     else if (command === 'run') {
       if (!session || session.endedAt) throw new Error('Maintenance requires an active --session. Start one first.');
-      if (vault.reposDir) process.env.REPOS_DIR = vault.reposDir;
+      if (vault.reposDir) process.env.REPOS_DIR = vault.reposDir; else delete process.env.REPOS_DIR; // unset here: it was an overridden vault's
       result = { state: 'completed', script: action, output: runMaintenance(action, list('args', '[]'), target.path, options.session) };
     }
     else if (command === 'save' && action === 'prepare') result = prepareSave(vault, options.session);
