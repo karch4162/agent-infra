@@ -97,6 +97,19 @@ case "$1 $2" in
     [[ -z "${GH_ON_CREATE:-}" ]] || bash -c "$GH_ON_CREATE" >/dev/null 2>&1
     echo "https://github.com/o/vault/pull/$n"
     exit 0 ;;
+  "pr view")
+    n="$3"
+    [[ -f "$GH_STATE/pr-$n.head" ]] || { echo "no pull requests found" >&2; exit 1; }
+    st="$(cat "$GH_STATE/pr-$n.state" | tr a-z A-Z)"
+    views=$(( $(cat "$GH_STATE/views" 2>/dev/null || echo 0) + 1 )); echo "$views" >"$GH_STATE/views"
+    # GH_RETARGET: from the second view on, the PR targets this branch instead.
+    [[ -z "${GH_RETARGET:-}" || $views -lt 2 ]] || echo "$GH_RETARGET" >"$GH_STATE/pr-$n.base"
+    case "$*" in *headRefName*) ;; *) printf '%s\t%s\n' "$st" "$(cat "$GH_STATE/pr-$n.base")"; exit 0 ;; esac
+    printf '%s\t%s\t%s\t%s\n' "$st" "$(cat "$GH_STATE/pr-$n.head")" "$(cat "$GH_STATE/pr-$n.base")" "${GH_CROSS_REPO:-false}"
+    exit 0 ;;
+  "pr comment")
+    printf '%s\n' "$(arg_after --body "$@")" >>"$GH_STATE/pr-$3.comments"
+    exit 0 ;;
   "pr merge")
     n="$3"
     if [[ -n "${GH_MERGE_FAIL_TIMES:-}" ]]; then
@@ -335,6 +348,20 @@ assert_contains "unknown/names-path" "$OUT" "wiki/area/note.md"
 assert_eq "unknown/main-untouched" "$main_before" "$(origin_main)"
 assert_eq "unknown/branch-pushed-as-is" "$(git -C "$VAULT" rev-parse HEAD)" "$(remote_branch brain/save-2026-10-06)"
 assert_eq "unknown/no-merge-attempt" "0" "$(gh_called 'pr merge')"
+# INNOV-503: whoever finds the PR can read why it was left open.
+assert_contains "unknown/reason-commented" "$(cat "$GH_STATE/pr-1.comments" 2>/dev/null)" "LAND: LEFT OPEN #1 - conflicts outside the known paths"
+assert_contains "unknown/reason-names-path" "$(cat "$GH_STATE/pr-1.comments" 2>/dev/null)" "wiki/area/note.md"
+# Re-landing it by number from a clean clone changes nothing: same refusal, main untouched.
+RL="$BOX/relander"
+git clone -q "$ORIGIN" "$RL"; cfg "$RL"
+# The caller's own attributes never decide what lands: GitHub runs no merge driver,
+# and a local union on the note would otherwise "resolve" the conflict and merge it.
+printf '* merge=union\n' >"$RL/.git/info/attributes"
+printf '* merge=union\n' >"$RL/.gitattributes"
+LAND_IN="$RL" run_land --pr 1
+assert_contains "unknown/reland-left-open" "$(first)" "LAND: LEFT OPEN #1 - conflicts outside the known paths"
+assert_eq "unknown/reland-main-untouched" "$main_before" "$(origin_main)"
+assert_eq "unknown/reland-commented-again" "2" "$(grep -c '^LAND: LEFT OPEN' "$GH_STATE/pr-1.comments")"
 
 echo "--- 4. graphify-out/ conflict: origin's whole tree wins, origin-only files stay ---"
 new_sandbox
@@ -601,6 +628,111 @@ LAND_IN="$WT" run_land
 assert_contains "wt-dirty/skipped" "$(first)" "LAND: SKIPPED"
 assert_contains "wt-dirty/says-uncommitted" "$(first)" "uncommitted work"
 assert_eq "wt-dirty/main-unmoved" "$main_before" "$(git -C "$VAULT" rev-parse main)"
+
+# ATTR=1 is a real vault: init seeds wiki/log.md merge=union, so the merge is clean
+# HERE while the stub (a bare repo, like GitHub) still conflicts. The merge commit
+# must be pushed either way; pushing the unmerged tip leaves the PR CONFLICTING.
+for combo in 0:0 0:1 1:1; do
+CRLF="${combo%%:*}"; ATTR="${combo#*:}"
+echo "--- 15. [crlf$CRLF-attr$ATTR] --pr: a save PR left open, then another save lands; re-landed from another checkout (INNOV-503) ---"
+new_sandbox
+if [[ $ATTR -eq 1 ]]; then
+  printf 'wiki/log.md merge=union\n' >"$VAULT/.gitattributes"
+  git -C "$VAULT" add .gitattributes; git -C "$VAULT" commit -q -m attrs; git -C "$VAULT" push -q origin main
+fi
+save_in "$VAULT" first
+GH_MERGE_ERR="GraphQL: At least 1 approving review is required" run_land
+assert_contains "reland/left-open-first" "$(first)" "LAND: LEFT OPEN #1 - merge blocked"
+assert_contains "reland/left-open-reason-commented" "$(cat "$GH_STATE/pr-1.comments" 2>/dev/null)" "LAND: LEFT OPEN #1 - merge blocked"
+other_lands second
+open_tip="$(remote_branch brain/save-2026-10-06)"
+# Negative control: GitHub does not run the union driver, so the PR as pushed cannot merge.
+(PATH="$STUB:$PATH" GH_LOG="$GH_LOG" GH_STATE="$GH_STATE" GH_ORIGIN="$ORIGIN" gh pr merge 1 --merge >/dev/null 2>&1)
+assert_eq "reland/negative-control-conflicting" "open" "$(cat "$GH_STATE/pr-1.state")"
+# keep hot.md out of this case: the open branch already carries origin's version
+fold_hot() { wr "$1/wiki/hot.md" '# Hot cache' '' 'focus second'; git -C "$1" commit -qam "fold hot"; git -C "$1" push -q origin HEAD; }
+fold_hot "$VAULT"
+open_tip="$(remote_branch brain/save-2026-10-06)"
+# Another machine: on its own branch, with staged and unstaged work.
+RL="$BOX/relander"
+git clone -q -c core.autocrlf="$(ac)" "$ORIGIN" "$RL"; cfg "$RL"
+git -C "$RL" checkout -q -b scratch
+ap "$RL/wiki/area/note.md" "unstaged edit"
+wr "$RL/staged.md" "staged"; git -C "$RL" add staged.md
+rl_head="$(git -C "$RL" rev-parse HEAD)"
+rl_status="$(git -C "$RL" status --porcelain)"
+rl_index="$(git -C "$RL" ls-files -s | git hash-object --stdin)"
+LAND_IN="$RL" run_land --pr 1
+assert_eq "reland/exit-0" "0" "$ST" "$OUT"
+assert_eq "reland/verdict" "LAND: MERGED #1" "$(first)" "$OUT"
+assert_contains "reland/resolved-union" "$OUT" "resolved: wiki/log.md (union)"
+assert_contains "reland/log-first" "$(origin_show wiki/log.md)" "first."
+assert_contains "reland/log-second" "$(origin_show wiki/log.md)" "second."
+assert_eq "reland/pr-merged" "merged" "$(cat "$GH_STATE/pr-1.state")"
+assert_eq "reland/no-force-push" "0" "$(git -C "$ORIGIN" merge-base --is-ancestor "$open_tip" main; echo $?)"
+assert_eq "reland/one-pr-only" "1" "$(cat "$GH_STATE/counter")"
+assert_eq "reland/caller-head-unmoved" "$rl_head" "$(git -C "$RL" rev-parse HEAD)"
+assert_eq "reland/caller-branch-unmoved" "scratch" "$(git -C "$RL" rev-parse --abbrev-ref HEAD)"
+assert_eq "reland/caller-tree-untouched" "$rl_status" "$(git -C "$RL" status --porcelain)"
+assert_eq "reland/caller-index-untouched" "$rl_index" "$(git -C "$RL" ls-files -s | git hash-object --stdin)"
+done
+CRLF=0; ATTR=0
+
+echo "--- 15a. a save whose only divergence is log.md, on a vault with merge=union: the merge commit is pushed (INNOV-503) ---"
+new_sandbox
+printf 'wiki/log.md merge=union\n' >"$VAULT/.gitattributes"
+git -C "$VAULT" add .gitattributes; git -C "$VAULT" commit -q -m attrs; git -C "$VAULT" push -q origin main
+save_in "$VAULT" mine
+other_lands other
+wr "$VAULT/wiki/hot.md" '# Hot cache' '' 'focus other'
+git -C "$VAULT" commit -qam "fold hot"
+run_land
+# Negative control: before INNOV-503 the clean local merge was dropped, the unmerged
+# tip pushed, and the stub (like GitHub, no merge drivers) refused it: LEFT OPEN.
+assert_eq "union-clean/verdict" "LAND: MERGED #1" "$(first)" "$OUT"
+assert_contains "union-clean/log-mine" "$(origin_show wiki/log.md)" "mine."
+assert_contains "union-clean/log-other" "$(origin_show wiki/log.md)" "other."
+
+echo "--- 15c. --pr: a PR retargeted while landing is not merged (INNOV-503) ---"
+new_sandbox
+git -C "$SEED" fetch -q origin; git -C "$SEED" push -q origin main:refs/heads/other
+save_in "$VAULT" first
+GH_MERGE_ERR="GraphQL: At least 1 approving review is required" run_land
+other_lands second  # origin moved, so a re-land would push a merge commit
+wr "$VAULT/wiki/hot.md" '# Hot cache' '' 'focus second'  # hot.md out of it, as in case 15
+git -C "$VAULT" commit -qam "fold hot"; git -C "$VAULT" push -q origin HEAD
+main_before="$(origin_main)"
+branch_before="$(remote_branch brain/save-2026-10-06)"
+GH_RETARGET=other run_land --pr 1
+assert_contains "retarget/left-open" "$(first)" "LAND: LEFT OPEN #1 - the PR changed while landing"
+assert_eq "retarget/not-merged" "open" "$(cat "$GH_STATE/pr-1.state")"
+assert_eq "retarget/main-untouched" "$main_before" "$(origin_main)"
+assert_eq "retarget/source-branch-not-pushed" "$branch_before" "$(remote_branch brain/save-2026-10-06)"
+
+echo "--- 15b. --pr refuses what it must not land ---"
+new_sandbox
+git -C "$VAULT" checkout -q -b feature/x
+wr "$VAULT/wiki/area/note.md" 'trusted edit'
+git -C "$VAULT" commit -qam "trusted"
+git -C "$VAULT" push -q origin feature/x
+echo 1 >"$GH_STATE/counter"; echo feature/x >"$GH_STATE/pr-1.head"; echo main >"$GH_STATE/pr-1.base"; echo open >"$GH_STATE/pr-1.state"
+git -C "$VAULT" checkout -q main
+main_before="$(origin_main)"
+run_land --pr 1
+assert_contains "reland-guard/non-save-branch" "$(first)" "LAND: SKIPPED - PR #1's branch 'feature/x' is not a /brain:save branch"
+echo brain/save-2026-10-06 >"$GH_STATE/pr-1.head"; echo merged >"$GH_STATE/pr-1.state"
+run_land --pr 1
+assert_contains "reland-guard/not-open" "$(first)" "LAND: SKIPPED - PR #1 is not open"
+echo open >"$GH_STATE/pr-1.state"
+GH_CROSS_REPO=true run_land --pr 1
+assert_contains "reland-guard/fork" "$(first)" "LAND: SKIPPED - PR #1 comes from a fork"
+run_land --pr 9
+assert_contains "reland-guard/unknown-pr" "$(first)" "LAND: SKIPPED - could not read PR #9"
+LAND_HOSTS=github.com run_land --pr 1
+assert_contains "reland-guard/needs-github" "$(first)" "LAND: SKIPPED - --pr re-lands a GitHub PR"
+run_land --pr abc
+assert_eq "reland-guard/bad-number-usage-error" "1" "$ST"
+assert_eq "reland-guard/main-untouched" "$main_before" "$(origin_main)"
 
 echo
 echo "passed: $PASSED  failed: $FAILED"

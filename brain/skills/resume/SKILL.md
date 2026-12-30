@@ -42,9 +42,9 @@ Do these in order; keep the summary tight (the user wants to start working, not 
 
    Then nudge on **your own** stalled PRs (INNOV-389). `/brain:save` lands its own PR now, so whatever of yours is still open needs a person: a promote/ingest PR (manual by design) or a save that `land-save.sh` left open:
    ```bash
-   bash "${CLAUDE_PLUGIN_ROOT}/bin/resume-brief.sh" --prs   # one line per own PR older than 12h or CONFLICTING; silent otherwise
+   bash "${CLAUDE_PLUGIN_ROOT}/bin/resume-brief.sh" --prs   # one line per own PR older than 12h or CONFLICTING, and per anyone's CONFLICTING save PR; silent otherwise
    ```
-   Put each line on an `Open PRs:` line of the output, **verbatim**. Like `In flight:`, it is a nudge, not a gate. Do not merge or close anything from resume.
+   Put each line on an `Open PRs:` line of the output, **verbatim**. Like `In flight:`, it is a nudge, not a gate. Do not merge or close anything from resume. A CONFLICTING save PR, whoever opened it, ends with ` - re-land: bash "<...>/land-save.sh" --pr N` (INNOV-503): GitHub ignores `wiki/log.md`'s union merge, so a save left open goes CONFLICTING as soon as another lands. That command merges the default branch into it under the same rules as a save, from any checkout, and lands it. Offer it; run it only when the user says so.
 
 3. **Resolve the briefing ref, then read the hot cache from it.** Steps 3–5 read from `origin/<default>`, **never the working tree** — `/brain:save` leaves the checkout on its save branch, so the tree is routinely days behind and its `hot.md` describes loops that were closed since. Always read through the helper; do not hand-run `git show ref:path` (Git Bash mangles it and reports existing files as missing):
    ```bash
