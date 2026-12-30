@@ -76,7 +76,7 @@ function usage(msg) {
   process.exit(2);
 }
 
-let vault = scriptVault();
+let vault = '';
 let detectPath = '';
 let dryRun = false;
 let full = false;
@@ -89,7 +89,7 @@ for (let i = 2; i < process.argv.length; i++) {
   else if (a === '-h' || a === '--help') usage();
   else usage(`unknown argument '${a}'`);
 }
-vault = resolve(vault);
+vault = resolve(vault || scriptVault());
 if (!detectPath) detectPath = resolve(vault, 'graphify-out/.graphify_detect.json');
 
 // Compare paths as absolute with one separator spelling. ponytail: exact match,
@@ -164,6 +164,7 @@ if (!existsSync(cwn))
   skip(`changed-wiki-notes.sh not found beside this script (${SCRIPT_DIR}), leaving graphify's list alone`);
 
 const listed = spawnSync('bash', [cwn, '--since', last], {
+  cwd: vault, // not the project's: its binding would override an explicit --vault (INNOV-516)
   encoding: 'utf8',
   env: { ...process.env, BRAIN_ROOT: vault },
 });

@@ -222,6 +222,10 @@ test('an overridden BRAIN_ROOT takes its REPOS_DIR with it, for .mjs scripts too
   const { f, other, bound } = boundProject(t);
   const repos = join(f.dir, 'repos'); mkdirSync(repos);
   assert.equal(f.run('init', '--vault', f.source, '--repos-dir', repos).exit, 0);
+  // The save skill copies into repo checkouts, so status must say where the bound vault's are.
+  const st = spawnSync(process.execPath, [cli, 'status', '--project', '.'], { cwd: f.project, encoding: 'utf8',
+    env: { ...process.env, BRAIN_HOME: f.home, BRAIN_ROOT: other, REPOS_DIR: other } });
+  assert.equal(canon(JSON.parse(st.stdout).reposDir), canon(repos));
   const lib = pathToFileURL(join(root, 'brain/bin/lib/vault.mjs')).href;
   const probe = env => {
     const r = spawnSync(process.execPath, ['--input-type=module', '-e', `import { scriptVault } from ${JSON.stringify(lib)}; console.log(JSON.stringify([scriptVault(), process.env.REPOS_DIR]))`],

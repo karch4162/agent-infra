@@ -72,7 +72,7 @@ try {
     const vault = resolveVault(options);
     const session = options.session ? getSession(vault, options.session) : null;
     const target = session ? { ...vault, path: session.path } : vault;
-    if (command === 'status') result = vaultStatus(target);
+    if (command === 'status') result = { ...vaultStatus(target), reposDir: vault.reposDir };
     else if (command === 'graph') {
       // INNOV-415: never write the base checkout. No --session starts a managed one; the
       // caller keeps using the returned id for the rest of the conversation.
