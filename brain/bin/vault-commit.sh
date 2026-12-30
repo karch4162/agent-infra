@@ -341,7 +341,9 @@ else
   if [[ ${#outside[@]} -gt 0 ]]; then
     refuse "asked to stage path(s) that '.saveinclude' does not allow: ${outside[*]}" \
       "  The caller requested these explicitly, so they are not silently skipped." \
-      "  Either add them to $SAVEINCLUDE, or fix the caller." \
+      "  A governance file (CLAUDE.md, .gitignore, brain.json) or a trusted note ships" \
+      "  through a PR: commit it by name with --pin BRANCH:SHA --pr-paths <file>." \
+      "  Never add one to $SAVEINCLUDE; that list is for session output only." \
       "  Allowed: ${ALLOW[*]}"
   fi
 fi
@@ -465,7 +467,8 @@ refuse_foreign() { # last line, then the paths
     "$last" \
     "  Remedy: review them, then either" \
     "    git -C \"$VAULT\" restore --staged <path>      # drop from the index" \
-    "  or add the path to $SAVEINCLUDE if it belongs in vault commits."
+    "  or commit it on its own branch for a PR. Only session output belongs in" \
+    "  $SAVEINCLUDE, never a governance file (CLAUDE.md, .gitignore) or a trusted note."
 }
 
 # The copy is checked BEFORE staging (INNOV-369), so a refusal names what was
