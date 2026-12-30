@@ -259,6 +259,17 @@ test('a vault whose remote changed since registration is refused even when BRAIN
   assert.equal(r.exit, 1, r.out); assert.match(r.err, /SESSION: REFUSED - .*remote changed since registration/);
 });
 
+test('a broken bound vault refuses an override, and doctor still reaches it by name (INNOV-516)', t => {
+  const { f, other, bound } = boundProject(t);
+  rmSync(join(bound, '.saveinclude'));
+  const save = runScript(f, f.project, 'session.sh', ['--start', 'save'], { BRAIN_ROOT: other });
+  assert.equal(save.exit, 1); assert.match(save.err, /SESSION: REFUSED - Expected a Brain vault/);
+  assert.equal(existsSync(join(other, '.brain')), false);
+  const doctor = runScript(f, f.project, 'check-allowlist.sh', [], { BRAIN_ROOT: bound });
+  assert.equal(doctor.exit, 1); assert.match(doctor.err, /^ALLOWLIST: INCOMPLETE - .*\.saveinclude/);
+  assert.doesNotMatch(doctor.err, /Expected a Brain vault/);
+});
+
 test('without node a script keeps its env unless the project shows a binding (INNOV-516)', t => {
   const { f, other } = boundProject(t);
   const loose = join(f.dir, 'loose'); mkdirSync(loose);

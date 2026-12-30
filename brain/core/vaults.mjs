@@ -95,7 +95,8 @@ export function resolveVault(options = {}) { return openVault(selectVault(option
 // INNOV-516: the same answer for the bundled scripts (bin/lib/vault.mjs). Null: the
 // cwd's project is unbound and their env stands. No path: BRAIN_ROOT stands, being a
 // checkout of the bound vault. Both skip assertVault, because the doctor scripts must
-// still run on a vault that lacks the files it demands.
+// still run on a vault that lacks the files it demands. An override does not: moving a
+// save to a broken vault must refuse. Doctor reaches that vault by naming it in BRAIN_ROOT.
 export function boundVault() {
   const project = process.cwd();
   if (!projectBinding(project)) return null;
