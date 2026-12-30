@@ -114,6 +114,17 @@ add --add-entry web --root "$REPO" --scope src
 assert_eq "listed/unchanged" "0:$before" "$ST:$(sum)"
 assert_contains "listed/verdict" "$OUT" "REPOS-ENTRY: KEPT web"
 
+# 7b. ... and a second machine still gets its checkout cached.
+rm -f "$VAULT/repos.local.json"
+add --add-entry web --root "$REPO" --scope src
+assert_eq "listed/caches-checkout" "present" "$([[ -e "$VAULT/repos.local.json" ]] && echo present || echo absent)"
+
+# 7c. A name that belongs to another repo must not be pointed at this checkout.
+printf '{"repos":{"web":{"remote":"github.com/acme/other"}}}' >"$VAULT/repos.json"
+rm -f "$VAULT/repos.local.json"
+add --add-entry web --root "$REPO" --scope src
+assert_eq "listed/other-repo-not-cached" "absent" "$([[ -e "$VAULT/repos.local.json" ]] && echo present || echo absent)"
+
 # 8. Listed with different and absent fields: still unchanged, each one named.
 printf '{"repos":{"web":{"remote":"github.com/acme/web","branch":"release"}}}' >"$VAULT/repos.json"
 before="$(sum)"
@@ -151,6 +162,16 @@ for url in "$TMPROOT/origin.git" 'C:/Users/me/web.git' 'C:\Users\me\web.git' 'fi
   git -C "$REPO" config remote.origin.url "$url"
   refused "local-remote[$url]" --add-entry web --root "$REPO" --scope src
 done
+# A token in the query string would be committed. The message must not echo it.
+git -C "$REPO" config remote.origin.url 'https://github.com/acme/web.git?token=s3cret'
+refused query-string --add-entry web --root "$REPO" --scope src
+assert_eq "refuse/query-string-not-echoed" "0" "$(printf '%s' "$OUT" | grep -c s3cret)"
+# insteadOf: remoteOf() reads the configured URL, so an entry with the rewritten one
+# would never match this checkout again.
+git -C "$REPO" config remote.origin.url 'gh:acme/web.git'
+git -C "$REPO" config url.https://github.com/.insteadOf gh:
+refused rewritten-url --add-entry web --root "$REPO" --scope src
+git -C "$REPO" config --unset url.https://github.com/.insteadOf
 git -C "$REPO" config remote.origin.url 'git@github.com:acme/web.git'
 add --add-entry web --root "$REPO" --scope src
 assert_eq "refuse/control-scp-remote-accepted" '{"remote":"github.com/acme/web","scopes":["src"]}' "$(entry web)"

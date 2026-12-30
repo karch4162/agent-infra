@@ -556,9 +556,9 @@ assert_prefix "gitignore/zero-markers-verdict" "GITIGNORE: INCOMPLETE" "$(first_
 
 # --- 25. the real template defines exactly 7 required entries ------------
 # The positive control for case 24: the shipped markers are present and parse.
-assert_eq "gitignore/template-has-7-markers" "7" \
+assert_eq "gitignore/template-has-8-markers" "8" \
   "$(grep -c '^# doctor:required ' "$GI_TEMPLATE")" \
-  "required: chats/, 4 graphify scratch patterns, wiki/graphify-out/, .brain/"
+  "required: chats/, 4 graphify scratch patterns, wiki/graphify-out/, .brain/, repos.local.json"
 
 # --- 26. --attributes: .gitattributes gets the same check (INNOV-389) ----
 # A vault scaffolded before templates/gitattributes has no .gitattributes at

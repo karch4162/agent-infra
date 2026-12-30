@@ -285,8 +285,12 @@ export function addEntry(vault, name, { root, scopes = [], branch } = {}) {
   const url = git('remote', 'get-url', 'origin');
   if (!url) throw new Error(`${top} has no origin remote, and repos.json identifies a repo by its remote`);
   if (!isHostedRemote(url)) throw new Error(`the origin of ${top} is a local path, which means nothing on another machine`);
+  if (/[?#]/.test(url)) throw new Error(`the origin URL of ${top} has a query string, which can carry a token into a committed file`);
 
   const entry = { remote: normalizeRemote(url) };
+  // An insteadOf rewrite: every lookup compares the configured URL (remoteOf), so the
+  // entry would never match this checkout.
+  if (remoteOf(top) !== entry.remote) throw new Error(`git rewrites the origin of ${top} (insteadOf) to ${entry.remote}; set origin to the shared URL itself`);
   const subPath = fwdPath(git('rev-parse', '--show-prefix'));
   if (subPath) entry.subPath = subPath;
   if (branch !== undefined) {
@@ -310,6 +314,16 @@ export function addEntry(vault, name, { root, scopes = [], branch } = {}) {
   const repos = json?.repos;
   if (!repos || typeof repos !== 'object' || Array.isArray(repos)) throw new Error('repos.json has no "repos" object');
 
+  // This machine's location, for a checkout discovery would not find. Only where git
+  // ignores it: a machine path must never be committable.
+  const cacheLocation = () => {
+    try {
+      execFileSync('git', ['-C', vault, 'check-ignore', '-q', 'repos.local.json'], { timeout: 5000, stdio: 'ignore' });
+    } catch { return ['  repos.local.json not written: the vault .gitignore does not cover it (/brain:doctor check 9)']; }
+    writeCache(vault, { ...readJson(join(vault, 'repos.local.json')), [name]: resolve(top, subPath) });
+    return [];
+  };
+
   if (Object.hasOwn(repos, name)) {
     const have = repos[name] || {};
     const same = {
@@ -320,8 +334,9 @@ export function addEntry(vault, name, { root, scopes = [], branch } = {}) {
     };
     const show = (v) => (v === undefined ? '(none)' : JSON.stringify(v));
     const diffs = Object.keys(same).filter((k) => !same[k]).map((k) => `  ${k}: listed ${show(have[k])}, detected ${show(entry[k])}`);
-    if (diffs.length) return [`REPOS-ENTRY: DIFFERS ${name} - already in repos.json, left unchanged; ask before editing it`, ...diffs];
-    return [`REPOS-ENTRY: KEPT ${name} - already in repos.json, left unchanged`];
+    const cached = same.remote && same.subPath ? cacheLocation() : [];
+    if (diffs.length) return [`REPOS-ENTRY: DIFFERS ${name} - already in repos.json, left unchanged; ask before editing it`, ...diffs, ...cached];
+    return [`REPOS-ENTRY: KEPT ${name} - already in repos.json, left unchanged`, ...cached];
   }
   // A second name for one remote + subPath leaves graph build no single row to pick.
   const twin = Object.keys(repos).find((n) => normalizeRemote(repos[n]?.remote) === entry.remote && fwdPath(repos[n]?.subPath) === subPath);
@@ -335,15 +350,7 @@ export function addEntry(vault, name, { root, scopes = [], branch } = {}) {
 
   const lines = [`REPOS-ENTRY: ADDED ${name} - ${JSON.stringify(entry)}`];
   if (!entry.scopes) lines.push('  no scopes recorded: the CI mirror build needs them unless this repo is docs-only');
-  // This machine's location, for a checkout discovery would not find. Only where git
-  // ignores it: a machine path must never be committable.
-  try {
-    execFileSync('git', ['-C', vault, 'check-ignore', '-q', 'repos.local.json'], { timeout: 5000, stdio: 'ignore' });
-    writeCache(vault, { ...readJson(join(vault, 'repos.local.json')), [name]: resolve(top, subPath) });
-  } catch {
-    lines.push('  repos.local.json not written: the vault .gitignore does not cover it (/brain:doctor check 9)');
-  }
-  return lines;
+  return [...lines, ...cacheLocation()];
 }
 
 /**
