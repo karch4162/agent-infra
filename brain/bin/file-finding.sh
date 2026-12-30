@@ -41,7 +41,9 @@
 #                                       calling command proceeds untouched)
 set -uo pipefail
 
-VAULT="${BRAIN_ROOT:-${CLAUDE_PROJECT_DIR:-$PWD}}"
+# shellcheck source=lib/vault.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/vault.sh"
+resolve_vault "FINDING: SKIPPED" 0 >&2
 QUEUE_DIR="$VAULT/.brain"
 QUEUE="$QUEUE_DIR/findings-queue.jsonl"
 

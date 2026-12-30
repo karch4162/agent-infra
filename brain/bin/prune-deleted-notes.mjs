@@ -59,10 +59,11 @@ import { dirname, isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMetaNote } from './wiki-meta.mjs';
 import { bashBin } from '../core/runtime.mjs';
+import { scriptVault } from './lib/vault.mjs';
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 
-const vault = resolve(process.env.BRAIN_ROOT || process.env.CLAUDE_PROJECT_DIR || process.cwd());
+const vault = resolve(scriptVault());
 let dryRun = false;
 for (let i = 2; i < process.argv.length; i++) {
   const a = process.argv[i];

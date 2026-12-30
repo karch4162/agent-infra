@@ -37,8 +37,9 @@ import { join } from 'node:path';
 import { fileAliases } from './anchors.mjs';
 import { foldCommunityName, nameKey } from './community-name.mjs';
 import { isNamedLabel } from './label-guard.mjs';
+import { scriptVault } from './lib/vault.mjs';
 
-const VAULT = process.env.BRAIN_ROOT || process.env.CLAUDE_PROJECT_DIR || process.cwd();
+const VAULT = scriptVault();
 
 // Obsidian/Windows-illegal filename chars; trailing dots/spaces break Windows.
 // Shared with label-communities.mjs so a label written into a report heading and

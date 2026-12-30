@@ -51,6 +51,7 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { parseFrontmatter, buildAnchorContext } from './anchors.mjs';
+import { scriptVault } from './lib/vault.mjs';
 
 const FINDINGS = 'logs/verify-findings.json';
 const SUBTYPES = { 'line-drift': 'drift', 'side-claim': 'claim' };
@@ -172,7 +173,7 @@ function changedLines(before, after) {
 
 function main(argv) {
   const val = (flag) => (argv.indexOf(flag) >= 0 ? argv[argv.indexOf(flag) + 1] : undefined);
-  const vault = val('--vault') || process.env.BRAIN_ROOT || process.env.CLAUDE_PROJECT_DIR || process.cwd();
+  const vault = val('--vault') || scriptVault();
   const pos = argv.filter((a, i) => !a.startsWith('--') && !['--vault', '--note'].includes(argv[i - 1]));
   const [mode, ...args] = pos;
   const die = (msg) => { process.stderr.write(`revise: ${msg}\n`); process.exit(2); };

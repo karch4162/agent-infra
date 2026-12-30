@@ -141,7 +141,9 @@
 # would actively damage the other session.
 set -uo pipefail
 
-VAULT="${BRAIN_ROOT:-${CLAUDE_PROJECT_DIR:-$PWD}}"
+# shellcheck source=lib/vault.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/vault.sh"
+resolve_vault "SESSION: REFUSED"
 
 # The protected-branch rule is shared verbatim with vault-commit.sh — see
 # lib/branch.sh. Resolved from this script's own location so it works from any cwd,

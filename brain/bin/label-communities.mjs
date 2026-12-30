@@ -98,10 +98,11 @@ import { foldLabel, nameKey } from './community-name.mjs';
 // defined once in label-guard.mjs and shared with sync-graph.sh's copy-time
 // guard, which used to carry its own grep-shaped copy of the same idea.
 import { countNamedLabels, isNamedLabel, readReportLabels } from './label-guard.mjs';
+import { scriptVault } from './lib/vault.mjs';
 
 const argv = process.argv.slice(2);
 const argVal = (flag) => (argv.indexOf(flag) >= 0 ? argv[argv.indexOf(flag) + 1] : undefined);
-const VAULT = process.env.BRAIN_ROOT || process.env.CLAUDE_PROJECT_DIR || process.cwd();
+const VAULT = scriptVault();
 
 const TOP_K = Number(argVal('--top')) || 100;
 const BATCH = 100; // graphify _LABEL_BATCH_SIZE — sized for one naming pass per response

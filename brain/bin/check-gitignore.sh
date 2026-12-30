@@ -47,7 +47,9 @@
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-VAULT="${BRAIN_ROOT:-${CLAUDE_PROJECT_DIR:-$PWD}}"
+# shellcheck source=lib/vault.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/vault.sh"
+resolve_vault "GITIGNORE: INCOMPLETE"
 GITIGNORE="$VAULT/.gitignore"
 TEMPLATE="$SCRIPT_DIR/../templates/gitignore"
 

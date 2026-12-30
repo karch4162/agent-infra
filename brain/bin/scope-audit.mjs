@@ -82,6 +82,7 @@
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { carveMatcher } from './lib/graphifyignore.mjs';
+import { scriptVault } from './lib/vault.mjs';
 
 // --- the mechanically enforced denylist -------------------------------------
 // THE TOKEN TABLE AND THE REGEX ARE ONE THING. Every row carries an EXAMPLE path
@@ -208,7 +209,7 @@ for (let i = 0; i < argv.length; i++) {
   }
 }
 
-const VAULT = process.env.BRAIN_ROOT || process.env.CLAUDE_PROJECT_DIR || process.cwd();
+const VAULT = scriptVault();
 
 if (!graphPath && mirror) graphPath = join(VAULT, 'graphify', mirror, 'graph.json');
 const NAME = label || mirror || (graphPath ? graphPath.replace(/\\/g, '/').split('/').slice(-2)[0] : '(no target)');

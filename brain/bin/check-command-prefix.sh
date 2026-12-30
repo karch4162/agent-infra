@@ -37,7 +37,9 @@ case "${1:-}" in
   *) echo "COMMAND-PREFIX: SKIPPED - unknown argument '$1'"; exit 0 ;;
 esac
 
-VAULT="${BRAIN_ROOT:-${CLAUDE_PROJECT_DIR:-$PWD}}"
+# shellcheck source=lib/vault.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/vault.sh"
+resolve_vault "COMMAND-PREFIX: SKIPPED" 0
 SELF_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && { pwd -W 2>/dev/null || pwd; })"
 
 command -v node >/dev/null 2>&1 || { echo "COMMAND-PREFIX: SKIPPED - node is not on PATH"; exit 0; }

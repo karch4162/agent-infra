@@ -40,6 +40,7 @@
 import { readFileSync, writeFileSync, renameSync, unlinkSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
+import { scriptVault } from './lib/vault.mjs';
 
 const CAP = 3;
 const LABELS = ['brain-plugin', 'brain-autofiled'];
@@ -47,7 +48,7 @@ const FP = /^brain-fp-[0-9a-f-]{1,12}$/;
 
 const argv = process.argv.slice(2);
 const vi = argv.indexOf('--vault');
-const vault = vi >= 0 ? argv.splice(vi, 2)[1] : (process.env.BRAIN_ROOT || process.env.CLAUDE_PROJECT_DIR || process.cwd());
+const vault = vi >= 0 ? argv.splice(vi, 2)[1] : scriptVault();
 const QUEUE = join(vault, '.brain', 'findings-queue.jsonl');
 const [verb, ...rest] = argv;
 

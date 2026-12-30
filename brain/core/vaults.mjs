@@ -54,6 +54,7 @@ function projectBinding(project) {
   return legacy?.BRAIN_ROOT ? { path: legacy.BRAIN_ROOT, reposDir: legacy.REPOS_DIR, legacy: true } : null;
 }
 function sameVault(a, b) {
+  if (a.path && b.path && resolve(a.path) === resolve(b.path)) return true; // no Git needed to tell
   try { return (a.identity || identityForPath(resolve(a.path))) === (b.identity || identityForPath(resolve(b.path))); }
   catch { return false; }
 }
@@ -61,7 +62,7 @@ function sameVault(a, b) {
 // is the default for unbound projects, not an override of a project's own binding. It
 // is kept when it is a checkout of the bound vault (a session worktree, say), because
 // it is also how a caller hands a script that more specific checkout.
-export function resolveVault(options = {}) {
+function selectVault(options) {
   const project = resolve(options.project || process.cwd());
   const binding = projectBinding(project);
   const registry = readJson(join(home(), 'registry.json'), { version: 1, vaults: [] });
@@ -82,10 +83,24 @@ export function resolveVault(options = {}) {
     }
   }
   else if (env) record = lookup(env);
+  return { record, binding };
+}
+function openVault({ record, binding }) {
   if (!record) throw new Error('No vault binding. Run brain init --vault <URL-or-local-path>.');
   const path = assertVault(record.path);
   if (record.identity && identityForPath(path) !== record.identity) throw new Error('Vault remote changed since registration; re-register the intended vault.');
   return { ...record, path, id: record.id || digest(identityForPath(path)), reposDir: record.reposDir || binding?.reposDir || process.env.REPOS_DIR };
+}
+export function resolveVault(options = {}) { return openVault(selectVault(options)); }
+// INNOV-516: the same answer for the bundled scripts (bin/lib/vault.mjs). Null means
+// their env stands: the cwd's project is unbound, or BRAIN_ROOT already is a checkout
+// of the bound vault. Those cases skip assertVault, because the doctor scripts must
+// still run on a vault that lacks the files it demands.
+export function boundVault() {
+  const project = process.cwd();
+  if (!projectBinding(project)) return null;
+  const selected = selectVault({ project });
+  return selected.record.path === process.env.BRAIN_ROOT ? null : openVault(selected);
 }
 export function initVault(options) {
   const requested = options.vault;

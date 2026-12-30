@@ -67,11 +67,12 @@
 import { readFileSync, readdirSync, existsSync, statSync } from 'node:fs';
 import { join, relative, isAbsolute, resolve } from 'node:path';
 import { buildAnchorContext, classifyAnchors, parseFrontmatter, malformedEnums } from './anchors.mjs';
+import { scriptVault } from './lib/vault.mjs';
 
 const argv = process.argv.slice(2);
 const argVal = (flag) => (argv.indexOf(flag) >= 0 ? argv[argv.indexOf(flag) + 1] : undefined);
 
-const VAULT = argVal('--vault') || process.env.BRAIN_ROOT || process.env.CLAUDE_PROJECT_DIR || process.cwd();
+const VAULT = argVal('--vault') || scriptVault();
 const targets = argv.filter((a, i) => !a.startsWith('--') && argv[i - 1] !== '--vault');
 
 const ok = (line, extra = []) => {

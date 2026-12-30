@@ -45,7 +45,9 @@
 # a file that isn't there to be over budget.
 set -uo pipefail
 
-VAULT="${BRAIN_ROOT:-${CLAUDE_PROJECT_DIR:-$PWD}}"
+# shellcheck source=lib/vault.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/vault.sh"
+resolve_vault "HOT-BUDGET: REFUSED"
 HOT="$VAULT/wiki/hot.md"
 
 DEFAULT_BUDGET=500

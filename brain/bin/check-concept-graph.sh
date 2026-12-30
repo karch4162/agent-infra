@@ -52,7 +52,9 @@
 # verdict (INNOV-471): the cache path and coverage, or MISSING. Exit codes ignore it.
 set -uo pipefail
 
-VAULT="${BRAIN_ROOT:-${CLAUDE_PROJECT_DIR:-$PWD}}"
+# shellcheck source=lib/vault.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/vault.sh"
+resolve_vault "CONCEPT-GRAPH: SKIPPED" 0
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 DEFAULT_THRESHOLD=25

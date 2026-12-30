@@ -61,6 +61,7 @@ mk_install() { # installed_version clone_version
   PLUG="$BOX/cache/agent-infra/brain/$1"
   mkdir -p "$PLUG/.claude-plugin" "$CFG/plugins/marketplaces/agent-infra/brain/.claude-plugin"
   cp -R "$REPO_ROOT/brain/bin" "$PLUG/bin"
+  cp -R "$REPO_ROOT/brain/core" "$PLUG/core"
   printf '{ "name": "brain", "version": "%s" }\n' "$1" >"$PLUG/.claude-plugin/plugin.json"
   if [[ -n "${2:-}" ]]; then
     cat >"$CFG/plugins/installed_plugins.json" <<JSON

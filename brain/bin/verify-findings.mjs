@@ -59,6 +59,7 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, readdir
 import { join, dirname, basename } from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileAliases } from './anchors.mjs';
+import { scriptVault } from './lib/vault.mjs';
 
 const FINDINGS = 'logs/verify-findings.json';
 const VERDICTS = {
@@ -142,7 +143,7 @@ function validate(v) {
 
 function main(argv) {
   const val = (flag) => (argv.indexOf(flag) >= 0 ? argv[argv.indexOf(flag) + 1] : undefined);
-  const vault = val('--vault') || process.env.BRAIN_ROOT || process.env.CLAUDE_PROJECT_DIR || process.cwd();
+  const vault = val('--vault') || scriptVault();
   const pos = argv.filter((a, i) => !a.startsWith('--') && !argv[i - 1]?.startsWith('--'));
   const [mode, scanFile, verdictsFile] = pos;
   const die = (msg) => { process.stderr.write(`verify-findings: ${msg}\n`); process.exit(1); };

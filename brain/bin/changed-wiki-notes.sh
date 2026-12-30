@@ -33,7 +33,9 @@
 # are never extracted, so they are never work and never staleness.
 set -euo pipefail
 
-VAULT="${BRAIN_ROOT:-${CLAUDE_PROJECT_DIR:-$PWD}}"
+# shellcheck source=lib/vault.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/vault.sh"
+resolve_vault "error"
 
 usage() {
   cat >&2 <<'USAGE'

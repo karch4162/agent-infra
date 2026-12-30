@@ -55,7 +55,9 @@
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-VAULT="${BRAIN_ROOT:-${CLAUDE_PROJECT_DIR:-$PWD}}"
+# shellcheck source=lib/vault.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/vault.sh"
+resolve_vault "ALLOWLIST: INCOMPLETE"
 SAVEINCLUDE="$VAULT/.saveinclude"
 VAULT_COMMIT="$SCRIPT_DIR/vault-commit.sh"
 

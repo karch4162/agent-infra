@@ -46,7 +46,9 @@
 # still a briefing, it just must not claim to be current.
 set -uo pipefail
 
-VAULT="${BRAIN_ROOT:-${CLAUDE_PROJECT_DIR:-$PWD}}"
+# shellcheck source=lib/vault.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/vault.sh"
+resolve_vault "BRIEF: REFUSED"
 
 # detect_default_branch() is the one default-branch rule, shared with
 # vault-commit.sh, session.sh and reap-branches.sh. It reads $VAULT.

@@ -73,7 +73,9 @@
 # LAND_MERGE_RETRY_SECS (default 2) spaces the merge retries.
 set -uo pipefail
 
-VAULT="${BRAIN_ROOT:-${CLAUDE_PROJECT_DIR:-$PWD}}"
+# shellcheck source=lib/vault.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/vault.sh"
+resolve_vault "LAND: SKIPPED" 0
 BIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/branch.sh
 . "$BIN_DIR/lib/branch.sh"

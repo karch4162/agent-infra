@@ -104,7 +104,9 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-VAULT="${BRAIN_ROOT:-${CLAUDE_PROJECT_DIR:-$PWD}}"
+# shellcheck source=lib/vault.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/vault.sh"
+resolve_vault "error"
 
 # Where the covered repos are checked out — explicit REPOS_DIR, else auto-detect the two
 # common layouts (repos one or two levels above the vault). No fixed-layout assumption.

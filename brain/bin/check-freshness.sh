@@ -28,7 +28,9 @@
 # guard against clobbering, not a network dependency.
 set -euo pipefail
 
-VAULT="${BRAIN_ROOT:-${CLAUDE_PROJECT_DIR:-$PWD}}"
+# shellcheck source=lib/vault.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/vault.sh"
+resolve_vault "FRESHNESS: BLOCKED"
 
 # For finding sibling scripts (session.sh) regardless of cwd.
 BIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

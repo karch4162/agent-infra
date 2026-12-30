@@ -51,6 +51,7 @@ import { join, basename, posix, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { buildAnchorContext, classifyAnchors, parseFrontmatter } from './anchors.mjs';
 import { isMetaNote } from './wiki-meta.mjs';
+import { scriptVault } from './lib/vault.mjs';
 
 const readJson = (f) => JSON.parse(readFileSync(f, 'utf8'));
 const readLines = (f) => readFileSync(f, 'utf8').split(/\r?\n/).filter((l) => l.trim()).map((l) => JSON.parse(l));
@@ -408,7 +409,7 @@ function applyEdit(vault, ctx, targets, e) {
 
 function main(argv) {
   const val = (flag) => (argv.indexOf(flag) >= 0 ? argv[argv.indexOf(flag) + 1] : undefined);
-  const vault = val('--vault') || process.env.BRAIN_ROOT || process.env.CLAUDE_PROJECT_DIR || process.cwd();
+  const vault = val('--vault') || scriptVault();
   const [mode, a, b] = argv.filter((x, i) => !x.startsWith('--') && !argv[i - 1]?.startsWith('--'));
   const die = (msg) => { process.stderr.write(`tidy-decide: ${msg}\n`); process.exit(1); };
   const vf = join(vault, 'logs', 'verify-findings.json');

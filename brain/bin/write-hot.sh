@@ -60,7 +60,9 @@
 # refusal names the one command that fixes it.
 set -uo pipefail
 
-VAULT="${BRAIN_ROOT:-${CLAUDE_PROJECT_DIR:-$PWD}}"
+# shellcheck source=lib/vault.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/vault.sh"
+resolve_vault "HOT-WRITE: REFUSED"
 HOT="$VAULT/wiki/hot.md"
 PIN_DIR="$VAULT/.brain"
 PIN_FILE="$PIN_DIR/hot.pin"

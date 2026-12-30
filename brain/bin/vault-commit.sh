@@ -152,7 +152,9 @@
 # must still see the commit) and passes commit.gpgsign on by hand.
 set -uo pipefail
 
-VAULT="${BRAIN_ROOT:-${CLAUDE_PROJECT_DIR:-$PWD}}"
+# shellcheck source=lib/vault.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/vault.sh"
+resolve_vault "VAULT-COMMIT: REFUSED"
 
 # detect_default_branch() and branch_is_protected() live in lib/branch.sh, shared
 # verbatim with bin/session.sh — which applies the same protected-branch rule at

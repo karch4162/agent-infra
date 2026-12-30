@@ -48,8 +48,9 @@ import { readFileSync, existsSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { noteTags } from './anchors.mjs';
+import { scriptVault } from './lib/vault.mjs';
 
-const VAULT = process.env.BRAIN_ROOT || process.env.CLAUDE_PROJECT_DIR || process.cwd();
+const VAULT = scriptVault('GOVERNANCE: REFUSED -');
 const ACCESS = ['internal', 'restricted'];
 const UNSCANNED = /^(brain\.json$|graphify\/|graphify-out\/)/;
 const AREA = /^[A-Za-z0-9._-]+$/;

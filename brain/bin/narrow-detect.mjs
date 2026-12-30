@@ -66,6 +66,7 @@ import { spawnSync } from 'node:child_process';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMetaNote } from './wiki-meta.mjs';
+import { scriptVault } from './lib/vault.mjs';
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 
@@ -75,7 +76,7 @@ function usage(msg) {
   process.exit(2);
 }
 
-let vault = process.env.BRAIN_ROOT || process.env.CLAUDE_PROJECT_DIR || process.cwd();
+let vault = scriptVault();
 let detectPath = '';
 let dryRun = false;
 let full = false;

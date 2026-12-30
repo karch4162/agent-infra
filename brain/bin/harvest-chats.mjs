@@ -28,11 +28,12 @@
 import { readFileSync, writeFileSync, readdirSync, existsSync, mkdirSync, statSync } from 'node:fs';
 import { join, basename, resolve } from 'node:path';
 import { resolveRepos, normalizeRemote } from './resolve-repos.mjs';
+import { scriptVault } from './lib/vault.mjs';
 
 const argv = process.argv.slice(2);
 const argVal = (flag) => (argv.indexOf(flag) >= 0 ? argv[argv.indexOf(flag) + 1] : undefined);
 
-const VAULT = argVal('--vault') || process.env.BRAIN_ROOT || process.env.CLAUDE_PROJECT_DIR || process.cwd();
+const VAULT = argVal('--vault') || scriptVault();
 const HOME = process.env.HOME || process.env.USERPROFILE;
 const PROJECTS = join(HOME, '.claude', 'projects');
 
