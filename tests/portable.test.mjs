@@ -486,12 +486,53 @@ test('maintenance dispatch refuses --vault so a script cannot write outside the 
     const r = f.run('run', 'freshness.mjs', '--session', 'm-505', '--args', JSON.stringify(args));
     assert.equal(r.exit, 1, JSON.stringify(r));
     assert.match(r.error, /--vault/);
+    const plain = f.run('run', 'freshness.mjs', '--session', 'm-505', '--', ...args);
+    assert.equal(plain.exit, 1, JSON.stringify(plain));
+    assert.match(plain.error, /--vault is not accepted/);
   }
   assert.deepEqual(readdirSync(join(other, 'logs')), [], 'the other vault was written');
   mkdirSync(join(s.path, 'logs'), { recursive: true });
   const ok = f.run('run', 'freshness.mjs', '--session', 'm-505', '--args', '[]');
   assert.equal(ok.exit, 0, JSON.stringify(ok));
   assert.equal(readdirSync(join(s.path, 'logs')).length, 1, 'freshness wrote into the selected vault');
+});
+
+test('list arguments go plainly after --, and the JSON form still works (INNOV-512)', t => {
+  const f = fixture(t); const bound = f.run('init', '--vault', f.source);
+  const repo = join(f.dir, 'repo'); mkdirSync(join(repo, 'src'), { recursive: true }); mkdirSync(join(repo, 'my lib'));
+  writeFileSync(join(repo, 'src/a.js'), 'a'); writeFileSync(join(repo, 'my lib/b.js'), 'b');
+  git(repo, 'init', '-b', 'main');
+  const prepare = (...args) => f.run('graph', 'prepare', '--root', repo, '--extractor', '1', ...args);
+  assert.deepEqual(prepare('--scopes', '["src","my lib"]').scopes, ['src', 'my lib']);
+  assert.deepEqual(prepare('--', 'src', 'my lib').scopes, ['src', 'my lib']);
+  for (const [r, why] of [
+    [prepare('--scopes', '["src"]', '--', 'src'), /not both/],
+    [prepare('--'), /At least one/],
+    [f.run('status', '--', 'x'), /takes no arguments after --/],
+    [prepare('--scopes', '[src]'), /--scopes is not valid JSON.*after --/],
+  ]) { assert.equal(r.exit, 1, JSON.stringify(r)); assert.match(r.error, why); }
+  // A rejected scope list must not have rewritten the repo's own ignore file first.
+  writeFileSync(join(repo, '.graphifyignore'), 'mine\n');
+  for (const args of [['--'], ['--', '--src'], ['--scopes', '[]']]) {
+    const r = f.run('graph', 'build', '--root', repo, '--vault', bound.vault.path, '--stack', 'node-ts', '--session', 'm-512', ...args);
+    assert.equal(r.exit, 1, JSON.stringify(r)); assert.match(r.error, /scope/i);
+    assert.equal(readFileSync(join(repo, '.graphifyignore'), 'utf8'), 'mine\n', args.join(' '));
+  }
+});
+
+// Only a real PowerShell shows the quote stripping: spawnSync argv never passes through a shell.
+test('Windows PowerShell 5.1 delivers a spaced value after -- (INNOV-512)', { skip: process.platform !== 'win32' }, t => {
+  const f = fixture(t); f.run('init', '--vault', f.source);
+  const s = f.run('session', 'start', '--session', 'ps-512');
+  mkdirSync(join(s.path, 'logs'), { recursive: true });
+  writeFileSync(join(s.path, 'logs/2026-01-01-ps.md'), 'log\n');
+  const script = join(f.dir, 'call.ps1');
+  writeFileSync(script, `param($node, $cli)\n& $node $cli run vault-commit.sh --session ps-512 -- -m 'chore: record x'\nexit $LASTEXITCODE\n`);
+  const r = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, process.execPath, cli], {
+    cwd: f.project, encoding: 'utf8', env: { ...process.env, BRAIN_HOME: f.home, BRAIN_ROOT: '', BRAIN_SESSION_ID: '', CLAUDE_PROJECT_DIR: '',
+      GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.invalid', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.invalid' } });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(git(s.path, 'log', '-1', '--format=%s'), 'chore: record x');
 });
 
 // INNOV-511: init and doctor edit governance files (CLAUDE.md, .gitignore) that are off
@@ -513,7 +554,7 @@ test('a session dirtied by governance edits publishes after a --pr-paths commit,
 
   const refused = f.run('publish', '--session', 'gov-1');
   assert.equal(refused.exit, 1, JSON.stringify(refused));
-  for (const name of [' .gitignore', ' CLAUDE.md', ' brain.json', 'brain.mjs" run vault-commit.sh --session gov-1', '--pr-paths', 'Git Bash']) assert.ok(refused.error.includes(name), `${name}: ${refused.error}`);
+  for (const name of [' .gitignore', ' CLAUDE.md', ' brain.json', 'brain.mjs" run vault-commit.sh --session gov-1', ' -- -m ', '--pr-paths']) assert.ok(refused.error.includes(name), `${name}: ${refused.error}`);
   assert.match(refused.error, /never add .*\.saveinclude/i);
 
   // Negative control: the default mode cannot carry them, so the session stays unpublishable.

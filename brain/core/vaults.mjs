@@ -232,7 +232,7 @@ export function publishSession(vault, id) {
       const files = git(session.path, ['status', '--porcelain', '-z', '--no-renames', '--untracked-files=all']).split('\0').filter(Boolean).map(line => line.slice(3));
       const shown = files.slice(0, 20).join(', ') + (files.length > 20 ? `, and ${files.length - 20} more` : '');
       throw new Error(`Session has uncommitted work; commit or resolve it before publishing. Uncommitted: ${shown}. `
-        + `Commit governance files (CLAUDE.md, .gitignore, brain.json) and reviewed notes on the session branch by name (on Windows run this in Git Bash; PowerShell 5.1 strips the JSON quotes): node "${join(pluginRoot, 'bin/brain.mjs').replace(/\\/g, '/')}" run vault-commit.sh --session ${id} --args '["-m","MESSAGE","--pr-paths","FILE"]'. `
+        + `Commit governance files (CLAUDE.md, .gitignore, brain.json) and reviewed notes on the session branch by name: node "${join(pluginRoot, 'bin/brain.mjs').replace(/\\/g, '/')}" run vault-commit.sh --session ${id} -- -m "MESSAGE" --pr-paths FILE. `
         + 'Never add them to .saveinclude to get past this; they ship through the reviewed PR.');
     }
     if (!/^brain\/session-[a-f0-9]{24}$/.test(status.branch)) throw new Error('Only a managed session branch may be published.');

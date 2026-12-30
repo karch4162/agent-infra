@@ -30,8 +30,17 @@ function pluginVersion(remote) {
 const argv = process.argv.slice(2);
 const options = {};
 const positional = [];
+// INNOV-512: Windows PowerShell 5.1 strips the inner quotes of a JSON argument, so a list
+// (--args, --scopes) can also be given as plain arguments after --.
+let rest;
+function list(name, fallback) {
+  if (rest) return rest;
+  try { return JSON.parse(options[name] || fallback); }
+  catch (e) { throw new Error(`--${name} is not valid JSON (${e.message}). Windows PowerShell 5.1 strips its quotes; pass the values as plain arguments after -- at the end of the command instead.`); }
+}
 try {
   for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--') { rest = argv.slice(i + 1); break; }
     if (argv[i].startsWith('--')) {
       const key = { '--vault': 'vault', '--project': 'project', '--checkout': 'checkout', '--name': 'name', '--repos-dir': 'reposDir', '--session': 'session', '--input': 'input', '--task': 'task', '--budget': 'budget', '--root': 'root', '--scopes': 'scopes', '--extractor': 'extractor', '--args': 'args', '--provider': 'provider', '--repo': 'repo', '--stack': 'stack', '--remote': 'remote' }[argv[i]];
       if (!key || !argv[i + 1] || argv[i + 1].startsWith('--')) throw new Error(`Unknown option or missing value: ${argv[i]}`);
@@ -39,6 +48,8 @@ try {
     } else positional.push(argv[i]);
   }
   const [command, action] = positional;
+  if (rest && command !== 'run' && !(command === 'graph' && ['build', 'prepare'].includes(action))) throw new Error('This command takes no arguments after --.');
+  if (rest && (options.args || options.scopes)) throw new Error('Pass the list after -- or as --args/--scopes JSON, not both.');
   let result;
   if (command === 'init') result = initVault(options);
   else if (command === 'version') result = pluginVersion(options.remote);
@@ -49,12 +60,12 @@ try {
     limitations: ['Host installation and hook delivery require live validation.', 'Grok Bot uses its own cloud checkout.', 'Semantic graph builds and trusted-note promotion remain agent workflows.'] };
   else if (command === 'graph' && action !== 'build') {
     const root = options.root || process.cwd();
-    if (action === 'prepare') result = prepareGraph(root, JSON.parse(options.scopes || '["."]'), options.extractor);
+    if (action === 'prepare') result = prepareGraph(root, list('scopes', '["."]'), options.extractor);
     else if (action === 'record') result = recordGraph(root);
     else if (action === 'status') result = graphStatus(root, options.extractor);
     else throw new Error('Use graph build, prepare, record, or status.');
   }
-  else if (!command || command === 'help') result = { commands: ['init --vault <URL-or-path>', 'version', 'status', 'sync', 'session start --session <stable-id>', 'session end --session <stable-id>', 'context --task <text> --budget <words>', 'graph build --root <repo> --stack <stack> [--scopes JSON] [--session <id>]', 'graph status --root <repo>', 'save prepare --session <id>', 'save apply --session <id> --input <JSON-file>', 'land --session <id>'], options: ['--project <path>', '--vault <name-or-path>', '--checkout <path>', '--repos-dir <path>'] };
+  else if (!command || command === 'help') result = { commands: ['init --vault <URL-or-path>', 'version', 'status', 'sync', 'session start --session <stable-id>', 'session end --session <stable-id>', 'context --task <text> --budget <words>', 'graph build --root <repo> --stack <stack> [--session <id>] [-- <scope>...]', 'run <script> --session <id> [-- <arg>...]', 'graph status --root <repo>', 'save prepare --session <id>', 'save apply --session <id> --input <JSON-file>', 'land --session <id>'], options: ['--project <path>', '--vault <name-or-path>', '--checkout <path>', '--repos-dir <path>'] };
   else {
     // graph build reads the binding from the repo being built, not the cwd (INNOV-414).
     if (command === 'graph') options.project = options.root || process.cwd();
@@ -67,7 +78,7 @@ try {
       // caller keeps using the returned id for the rest of the conversation.
       const id = options.session || randomUUID();
       const started = startSession(vault, id);
-      result = { ...buildGraph(options.project, { ...vault, path: started.path }, { scopes: JSON.parse(options.scopes || '["."]'), stack: options.stack, session: id }),
+      result = { ...buildGraph(options.project, { ...vault, path: started.path }, { scopes: list('scopes', '["."]'), stack: options.stack, session: id }),
         session: { id, path: started.path, branch: started.branch, env: started.env, reuse: 'Pass --session ' + id + ' to every later writing command in this conversation.' } };
     }
     else if (command === 'sync') {
@@ -111,7 +122,7 @@ try {
     else if (command === 'run') {
       if (!session || session.endedAt) throw new Error('Maintenance requires an active --session. Start one first.');
       if (vault.reposDir) process.env.REPOS_DIR = vault.reposDir;
-      result = { state: 'completed', script: action, output: runMaintenance(action, JSON.parse(options.args || '[]'), target.path, options.session) };
+      result = { state: 'completed', script: action, output: runMaintenance(action, list('args', '[]'), target.path, options.session) };
     }
     else if (command === 'save' && action === 'prepare') result = prepareSave(vault, options.session);
     else if (command === 'save' && action === 'apply') {

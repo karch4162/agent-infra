@@ -6,12 +6,15 @@ import { git, readJson, writeJson, bashScript, runMaintenance, pluginRoot } from
 import { remoteOf, normalizeRemote } from '../bin/resolve-repos.mjs';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
-function fingerprint(root, scopes) {
-  root = resolve(root);
+function checkScopes(scopes) {
   if (!Array.isArray(scopes) || !scopes.length) throw new Error('At least one recorded source scope is required.');
   for (const scope of scopes) {
     if (typeof scope !== 'string' || !scope || isAbsolute(scope) || scope.startsWith('-') || scope.startsWith(':') || scope.split(/[\\/]/).includes('..')) throw new Error('Scopes must be literal paths within the repository.');
   }
+}
+function fingerprint(root, scopes) {
+  root = resolve(root);
+  checkScopes(scopes);
   const paths = [...new Set(git(root, ['--literal-pathspecs', 'ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', ...scopes]).split('\0').filter(Boolean))].sort();
   const inputs = [];
   for (const path of paths) {
@@ -47,7 +50,7 @@ export function graphStatus(root, extractor) {
   try {
     // INNOV-414: a checkout with no graph feeds no mirror and fires no hook. That is a
     // defect to repair, never 'unknown' or optional; doctor reports it as a failure.
-    if (!existsSync(join(root, 'graphify-out/graph.json'))) return { state: 'uncovered', reason: 'No code graph in this checkout; nothing feeds the vault mirror.', remedy: 'graph build --root REPO --stack STACK [--scopes \'["src"]\']' };
+    if (!existsSync(join(root, 'graphify-out/graph.json'))) return { state: 'uncovered', reason: 'No code graph in this checkout; nothing feeds the vault mirror.', remedy: 'graph build --root REPO --stack STACK [-- src]' };
     const record = readJson(join(root, 'graphify-out/brain-inputs.json'));
     if (!record) return { state: 'unknown', reason: 'No input fingerprint recorded; use committed-structure freshness only.' };
     if (record.version !== 1 || !record.inputs?.hash) return { state: 'unknown', reason: 'Unsupported fingerprint record.' };
@@ -73,7 +76,7 @@ const templates = join(pluginRoot, 'templates/repo-graphifyignore');
 // with the CI mirror build (INNOV-355), so both builds read one scope rule.
 export function writeScopedIgnore(root, carveOut, scopes) {
   const scoped = scopes.map(s => s.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/$/, ''));
-  if (scoped.some(s => !s || isAbsolute(s) || s.split('/').includes('..'))) throw new Error('Scopes must be relative paths within the repository.');
+  checkScopes(scoped); // before the write below: a rejected list must leave the repo's ignore file alone
   const keep = new Set(scoped.map(s => s.split('/')[0]));
   let ignore = readFileSync(carveOut, 'utf8');
   if (!keep.has('.')) {
