@@ -22,6 +22,8 @@
 //                     `branch` is optional: the ONE long-running branch a shared
 //                     graph mirror of this repo must be built from (INNOV-353).
 //                     Absent, the repo's detected default branch is used.
+//                     `scopes` is the machine-readable code-graph scope the CI
+//                     mirror build reads. --add-entry writes an entry (INNOV-514).
 //   repos.local.json  gitignored, generated, per-repo absolute paths:
 //                       { "<name>": "/abs/path/to/checkout[/subPath]" }
 //
@@ -32,11 +34,12 @@
 // Matching is by git REMOTE, never by folder name, so a rename or a different
 // clone directory changes nothing.
 //
-// Pure Node, no deps. Read-only unless called with --write.
+// Pure Node, no deps. Read-only unless called with --write or --add-entry.
 
 import { readFileSync, readdirSync, existsSync, writeFileSync } from 'node:fs';
 import { join, resolve, isAbsolute } from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { isDeepStrictEqual } from 'node:util';
 
 /**
  * Canonicalize a git remote to `host/owner/name`, so these all compare equal:
@@ -237,6 +240,138 @@ export function writeCache(vault, cache) {
   writeFileSync(join(vault, 'repos.local.json'), JSON.stringify(cache, null, 2) + '\n', 'utf8');
 }
 
+const fwdPath = (p) => (typeof p === 'string' ? p : '').replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+
+// A remote every machine can use: a URL with a host, or scp-style host:path. A drive
+// letter, a filesystem path and file:// are one machine's location, never identity.
+const isHostedRemote = (url) => /^(https?|ssh|git|git\+ssh):\/\/[^/]/i.test(url) || /^([^@/\\\s]+@)?[^@:/\\\s]{2,}:(?!\/\/)[^\\]+$/.test(url);
+
+/** Insert one entry at the end of `repos` as text, so the rest of the file keeps its bytes. */
+function insertEntry(text, name, entry) {
+  let depth = 0;
+  let inRepos = false;
+  let close = -1;
+  for (const m of text.matchAll(/"(?:[^"\\]|\\.)*"|[{}[\]]/g)) {
+    if (m[0] === '{' || m[0] === '[') depth++;
+    else if (m[0] === '}' || m[0] === ']') {
+      if (--depth === 1 && inRepos) { close = m.index; break; }
+    } else if (depth === 1 && m[0] === '"repos"' && /^\s*:/.test(text.slice(m.index + m[0].length))) inRepos = true;
+  }
+  if (close < 0) return null;
+  const eol = text.includes('\r\n') ? '\r\n' : '\n';
+  const unit = /^[ \t]+(?=")/m.exec(text)?.[0] || '  ';
+  const head = text.slice(0, close).trimEnd();
+  const body = `${JSON.stringify(name)}: ${JSON.stringify(entry, null, unit)}`.split('\n').map((l) => eol + unit + unit + l).join('');
+  return `${head}${head.endsWith('{') ? '' : ','}${body}${eol}${unit}${text.slice(close)}`;
+}
+
+/**
+ * Record a covered repo's identity in repos.json (INNOV-514). `root` is the directory
+ * whose graph is built: the checkout, or the sub-folder that becomes `subPath`.
+ * An entry that is already listed is never edited; what differs is reported so the
+ * caller can ask. Returns the lines to print, and throws on anything it refuses.
+ */
+export function addEntry(vault, name, { root, scopes = [], branch } = {}) {
+  // The name becomes graphify/<name>/: never a path (same rule as repoRow).
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name || '')) throw new Error(`${JSON.stringify(name)} is not a valid mirror name`);
+  if (!root) throw new Error('pass --root <checkout, or the sub-folder the scope lives in>');
+  const git = (...args) => {
+    try {
+      return execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    } catch { return ''; }
+  };
+  const top = git('rev-parse', '--show-toplevel');
+  if (!top) throw new Error(`${root} is not in a git checkout`);
+  const url = git('remote', 'get-url', 'origin');
+  if (!url) throw new Error(`${top} has no origin remote, and repos.json identifies a repo by its remote`);
+  if (!isHostedRemote(url)) throw new Error(`the origin of ${top} is a local path, which means nothing on another machine`);
+
+  const entry = { remote: normalizeRemote(url) };
+  const subPath = fwdPath(git('rev-parse', '--show-prefix'));
+  if (subPath) entry.subPath = subPath;
+  if (branch !== undefined) {
+    if (!branchOf({ branch })) throw new Error(`${JSON.stringify(branch)} is not a plain branch name`);
+    // The default branch is what an absent `branch` already means.
+    if (git('symbolic-ref', '--short', 'refs/remotes/origin/HEAD') !== `origin/${branch}`) entry.branch = branch;
+  }
+  if (scopes.length) {
+    entry.scopes = scopes.map((s) => fwdPath(s) || s);
+    for (const s of entry.scopes) {
+      if (!s || isAbsolute(s) || /^[-:]|^[A-Za-z]:/.test(s) || s.split('/').includes('..') || !existsSync(join(root, s))) {
+        throw new Error(`scope ${JSON.stringify(s)} is not a path inside ${root} (scopes are relative to --root)`);
+      }
+    }
+  }
+
+  const file = join(vault, 'repos.json');
+  const text = existsSync(file) ? readFileSync(file, 'utf8') : '{\n  "repos": {}\n}\n';
+  let json;
+  try { json = JSON.parse(text); } catch { throw new Error('repos.json does not parse; fix it by hand first'); }
+  const repos = json?.repos;
+  if (!repos || typeof repos !== 'object' || Array.isArray(repos)) throw new Error('repos.json has no "repos" object');
+
+  if (Object.hasOwn(repos, name)) {
+    const have = repos[name] || {};
+    const same = {
+      remote: normalizeRemote(have.remote) === entry.remote,
+      subPath: fwdPath(have.subPath) === subPath,
+      branch: branch === undefined || branchOf(have) === (entry.branch || '') || have.branch === branch,
+      scopes: !entry.scopes || (Array.isArray(have.scopes) && isDeepStrictEqual(have.scopes.map((s) => fwdPath(s) || s), entry.scopes)),
+    };
+    const show = (v) => (v === undefined ? '(none)' : JSON.stringify(v));
+    const diffs = Object.keys(same).filter((k) => !same[k]).map((k) => `  ${k}: listed ${show(have[k])}, detected ${show(entry[k])}`);
+    if (diffs.length) return [`REPOS-ENTRY: DIFFERS ${name} - already in repos.json, left unchanged; ask before editing it`, ...diffs];
+    return [`REPOS-ENTRY: KEPT ${name} - already in repos.json, left unchanged`];
+  }
+  // A second name for one remote + subPath leaves graph build no single row to pick.
+  const twin = Object.keys(repos).find((n) => normalizeRemote(repos[n]?.remote) === entry.remote && fwdPath(repos[n]?.subPath) === subPath);
+  if (twin) throw new Error(`this repo is already listed as ${JSON.stringify(twin)}; use that name for its scope row and graphify/ folder`);
+
+  const next = insertEntry(text, name, entry);
+  let ok = false;
+  try { ok = isDeepStrictEqual(JSON.parse(next), { ...json, repos: { ...repos, [name]: entry } }); } catch { /* ok stays false */ }
+  if (!ok) throw new Error('could not add the entry without disturbing the rest of repos.json; add it by hand');
+  writeFileSync(file, next, 'utf8');
+
+  const lines = [`REPOS-ENTRY: ADDED ${name} - ${JSON.stringify(entry)}`];
+  if (!entry.scopes) lines.push('  no scopes recorded: the CI mirror build needs them unless this repo is docs-only');
+  // This machine's location, for a checkout discovery would not find. Only where git
+  // ignores it: a machine path must never be committable.
+  try {
+    execFileSync('git', ['-C', vault, 'check-ignore', '-q', 'repos.local.json'], { timeout: 5000, stdio: 'ignore' });
+    writeCache(vault, { ...readJson(join(vault, 'repos.local.json')), [name]: resolve(top, subPath) });
+  } catch {
+    lines.push('  repos.local.json not written: the vault .gitignore does not cover it (/brain:doctor check 9)');
+  }
+  return lines;
+}
+
+/**
+ * Repos named by the vault CLAUDE.md "Repos this brain covers" table. The name is the
+ * graphify/<name>/ folder in the row's last such cell; the Repo cell is one machine's
+ * path, so its basename is used only for a row with no graph (docs-only).
+ */
+export function scopeRowNames(vault) {
+  const file = join(vault, 'CLAUDE.md');
+  if (!existsSync(file)) return [];
+  const names = [];
+  let inSection = false;
+  let repoCol = -1;
+  let inTable = false;
+  for (const line of readFileSync(file, 'utf8').split(/\r?\n/)) {
+    if (/^#{1,6}\s/.test(line)) { inSection = /^#+\s+Repos this brain covers/i.test(line); inTable = false; continue; }
+    if (!inSection) continue;
+    if (!line.trim().startsWith('|')) { inTable = false; continue; }
+    const cells = line.trim().split(/(?<!\\)\|/).map((c) => c.trim());
+    if (!inTable) { inTable = true; repoCol = cells.findIndex((c) => /^repo$/i.test(c)); continue; }
+    if (repoCol < 0 || line.includes('{{') || /^[|\s:-]+$/.test(line)) continue;
+    const mirror = [...line.matchAll(/graphify\/([A-Za-z0-9][A-Za-z0-9._-]*)\/(?:graph\.json|\.graphifyignore)/g)].pop()?.[1];
+    const name = mirror || fwdPath((cells[repoCol] || '').replace(/`/g, '').trim()).split('/').pop();
+    if (name) names.push(name);
+  }
+  return names;
+}
+
 // ---- CLI -----------------------------------------------------------------
 // Used by /brain:init and /brain:doctor. Prints JSON so a skill can read the
 // result and prompt for the subPaths detection cannot infer.
@@ -337,6 +472,48 @@ if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith
       lines.push(`BRANCH-MISMATCH ${show(remote)} - ${list}`);
     }
     if (!lines.length) lines.push(`BRANCHES: OK - ${names.length} entries, ${shared} shared remote${shared === 1 ? '' : 's'}`);
+    console.log(lines.join('\n'));
+    process.exit(0);
+  }
+
+  // --add-entry NAME --root DIR [--scope S]... [--branch B]: /brain:init step 6b.
+  // First token ADDED | KEPT | DIFFERS (exit 0) or REFUSED (exit 1, nothing written).
+  if (argv.includes('--add-entry')) {
+    try {
+      const opts = { scope: [] };
+      for (let i = 0; i < argv.length; i += 2) {
+        const key = argv[i].replace(/^--/, '');
+        if (!['--add-entry', '--root', '--scope', '--branch', '--vault', '--repos-dir'].includes(argv[i])) throw new Error(`unknown argument ${JSON.stringify(argv[i])}`);
+        if (argv[i + 1] === undefined) throw new Error(`${argv[i]} needs a value`);
+        if (key === 'scope') opts.scope.push(argv[i + 1]);
+        else opts[key] = argv[i + 1];
+      }
+      console.log(addEntry(vault, opts['add-entry'], { root: opts.root, scopes: opts.scope, branch: opts.branch }).join('\n'));
+      process.exit(0);
+    } catch (e) {
+      console.error(`REPOS-ENTRY: REFUSED - ${e.message}. repos.json was not changed.`);
+      process.exit(1);
+    }
+  }
+
+  // --check-entries: doctor check 4e. Advisory, always exit 0. A covered repo (a scope
+  // row, or a published mirror) with no repos.json entry fails silently: its source:
+  // anchors do not resolve and the CI mirror build never rebuilds it.
+  if (argv.includes('--check-entries')) {
+    const file = join(vault, 'repos.json');
+    const repos = readJson(file)?.repos;
+    if (existsSync(file) && (!repos || typeof repos !== 'object')) {
+      console.log('REPOS-ENTRIES: UNREADABLE - repos.json does not parse or has no "repos" object; every reader treats it as absent');
+      process.exit(0);
+    }
+    const rows = new Set(scopeRowNames(vault));
+    const mirrors = new Set(mirrorNames(vault).filter((n) => existsSync(join(vault, 'graphify', n, 'graph.json'))));
+    const covered = [...new Set([...rows, ...mirrors])].sort();
+    const lines = covered.filter((n) => !Object.hasOwn(repos || {}, n)).map((n) => {
+      const why = [rows.has(n) && 'a CLAUDE.md scope row', mirrors.has(n) && `a graphify/${n}/ mirror`].filter(Boolean).join(' and ');
+      return `NO-ENTRY ${n} - has ${why} but no repos.json entry; add it: resolve-repos.mjs --add-entry ${n} --root <checkout or scope sub-folder> --scope <root>`;
+    });
+    if (!lines.length) lines.push(`REPOS-ENTRIES: OK - ${covered.length} covered repo${covered.length === 1 ? '' : 's'}, all listed in repos.json`);
     console.log(lines.join('\n'));
     process.exit(0);
   }

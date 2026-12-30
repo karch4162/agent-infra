@@ -38,6 +38,14 @@ Resolve the vault as `$BRAIN_ROOT` (else cwd). **Pinned graphify version: `0.9.7
    - **`BRANCHES: SKIPPED - <reason>` →** ⚠️ "skipped — <reason>", never ✅.
 
    Skip if check 4 failed.
+4e. **Covered repos missing from `repos.json` (INNOV-514)** — a repo with a `CLAUDE.md` scope row or a published `graphify/<name>/` mirror but no entry: its `source:` anchors cannot resolve and the CI mirror workflow never rebuilds it, both silently. **Run the script, don't reason about it:**
+   ```bash
+   node "${CLAUDE_PLUGIN_ROOT}/bin/resolve-repos.mjs" --vault "$BRAIN_ROOT" --check-entries
+   ```
+   Always exits `0`; relay each line **verbatim** and branch on the **first token**:
+   - **`REPOS-ENTRIES: OK` →** ✅ every covered repo is listed.
+   - **`NO-ENTRY <name>` →** ⚠️ → **R12**.
+   - **`REPOS-ENTRIES: UNREADABLE` →** ❌ `repos.json` does not parse, so every reader ignores it. Fix it by hand; never regenerate it over the broken file.
 5. **Registry health** — `~/.claude/brain/registry.json` parses as JSON; each vault `path` exists and is **OS-native absolute** (Windows `C:/...`, not git-bash `/c/...`, which `path.resolve` mangles). Bad form → R3.
 6. **Local graph (cwd repo)** — `graphify-out/graph.json` present (so the hook fires) and, if `graphify-out/.graphify_python` exists, it points at an interpreter that still exists. Stale → R4.
    Whether a missing graph is *optional* depends on whether the cwd feeds a vault mirror — `sync-graph.sh` builds `graphify/<name>/` by copying this checkout's `graphify-out/graph.json`, so no local graph means that mirror silently stops updating. **Run the script, don't reason about it (INNOV-338):**
@@ -150,7 +158,7 @@ Resolve the vault as `$BRAIN_ROOT` (else cwd). **Pinned graphify version: `0.9.7
 
 ## Repairs (ask before R1 and R9 — they touch global installs)
 
-**Committing a governance repair (R7, R8, R10, R11, or a `brain.json` tracker).** These files are outside `.saveinclude`, so no default save commits them. In the user's own vault checkout, leave the commit to the user. In a managed session worktree (portable host), commit each repaired file on the session branch with `vault-commit.sh --pr-paths` as soon as the repair is approved, or it blocks the whole session from publishing ([references/portable.md](../../references/portable.md), "Governance edits in a session"). Never suggest adding `CLAUDE.md`, `.gitignore` or another governance file to `.saveinclude`: every later save could then rewrite the vault's rules unreviewed.
+**Committing a governance repair (R7, R8, R10, R11, R12, or a `brain.json` tracker).** These files are outside `.saveinclude`, so no default save commits them. In the user's own vault checkout, leave the commit to the user. In a managed session worktree (portable host), commit each repaired file on the session branch with `vault-commit.sh --pr-paths` as soon as the repair is approved, or it blocks the whole session from publishing ([references/portable.md](../../references/portable.md), "Governance edits in a session"). Never suggest adding `CLAUDE.md`, `.gitignore` or another governance file to `.saveinclude`: every later save could then rewrite the vault's rules unreviewed.
 
 - **R1 — broken graphify launcher (the reparse-point case).** Clean-reinstall to the pinned version:
   ```bash
@@ -196,6 +204,7 @@ Resolve the vault as `$BRAIN_ROOT` (else cwd). **Pinned graphify version: `0.9.7
   Rewrites **only** stale `/<ns>:<skill>` tokens, in place — line endings and every other byte survive, and a file with nothing stale is not touched. Show the diff and confirm first. Afterwards commit it **deliberately**: `CLAUDE.md` is a governance file outside `.saveinclude`, so `vault-commit.sh` refuses it by design unless it is named with `--pr-paths` (see the top of this section).
 
 - **R11 — vault graph guidance behind the template.** **Ask first via AskUserQuestion, never auto-edit.** For each passage check 16 named, show the vault's current wording beside the template's (`${CLAUDE_PLUGIN_ROOT}/templates/CLAUDE.brain.md`) and offer to replace it with the template's. Keep every vault-specific line the owner added, and leave passages the user declines as they are. Re-run check 16. Afterwards commit `CLAUDE.md` **deliberately**: it is a governance file outside `.saveinclude`, so `vault-commit.sh` refuses it by design unless it is named with `--pr-paths` (see the top of this section).
+- **R12 — covered repo missing from `repos.json`.** For each repo check 4e named, run `/brain:init` step 6b's `resolve-repos.mjs --add-entry` command with the scope roots from its `CLAUDE.md` row (ask for the checkout path if this machine has none in `REPOS_DIR`). It only adds: an entry already there is never edited.
 
 ## Prevention (why pinning matters)
 
@@ -215,6 +224,7 @@ Brain doctor — <vault name or path>
   BRAIN_ROOT           ✅ C:/.../personal-brain (wiki/ present)
   vault self-binding   ❌ vault .claude/settings.local.json has no env block → offer R5
   repo aliases         ⚠️ 6 sub-path aliases reserve: android/ docs/ groovy/ lib/ scripts/ terraform/
+  repos.json entries   ⚠️ NO-ENTRY auth-service - has a CLAUDE.md scope row but no repos.json entry → offer R12
   registry             ✅ 1 vault, paths valid + OS-native
   local graph (cwd)    ⚠️ graphify-out/ present · .graphify_python STALE → offer R4
                        (or: ⚠️ NO-GRAPH brain-plugin — vault mirror is fed from this checkout and it has no graph; frozen until /graphify runs here)
