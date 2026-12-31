@@ -2192,6 +2192,11 @@ for other in graphify/other graphify-out; do
   run_stubs "$box" >/dev/null
   assert_eq "split/live-in-$other-no-stub" "0" "$(ls "$box/vault/graphify/demo/communities" | grep -c 'Big Cluster')"
 done
+# A split stub there is not a live answer: this graph still says where its own went.
+write_prior_stub "$box" "$SPLIT_OLD" "Big Cluster" $(seq_list 40 a | tr -d ,) $(seq_list 35 b | tr -d ,) $(seq_list 25 c | tr -d ,)
+sed -i 's/^members:/split_members:/' "$box/vault/graphify-out/communities/_COMMUNITY_Q.md"
+run_stubs "$box" >/dev/null
+assert_grep "split/split-elsewhere-does-not-block" 'split_members:' "$box/vault/graphify/demo/communities/$SPLIT_OLD.md"
 
 # The old members regroup: the name becomes an alias of the one holding them.
 box="$(mktemp -d "$TMPROOT/boxXXXXXX")"

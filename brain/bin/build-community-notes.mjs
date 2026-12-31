@@ -83,8 +83,10 @@ function linkedNames() {
   return linkedCache;
 }
 
-// nameKey of every name the stubs of the OTHER graphs answer to: every mirror,
-// and the wiki concept graph. Not cached: a default run rewrites them as it goes.
+// nameKey of every name a live community of the OTHER graphs answers to: every
+// mirror, and the wiki concept graph. Another graph's split stub does not count:
+// it can go any night, and the link would die with it. Not cached: a default run
+// rewrites the stubs as it goes.
 function namesElsewhere(repo) {
   const out = new Set();
   const root = join(VAULT, 'graphify');
@@ -94,6 +96,7 @@ function namesElsewhere(repo) {
     for (const f of readdirSync(dir)) {
       if (!f.endsWith('.md')) continue;
       const text = readFileSync(join(dir, f), 'utf8').replace(/\r\n/g, '\n');
+      if (/^split_members:/m.test(text)) continue;
       for (const n of [f.slice(0, -'.md'.length), ...fileAliases(text)]) out.add(nameKey(n));
     }
   }
@@ -490,7 +493,7 @@ and rebuild.
   //    with no majority, keeps a stub that says where the members went. The stub
   //    is its own prior next run, so it is refreshed while the link exists, turns
   //    into an alias if one community regathers the members, and is pruned once
-  //    nothing links it. Skipped when another graph answers to the name: the
+  //    nothing links it. Skipped when the name is live in another graph: the
   //    link resolves there, and [[links]] go by basename across the whole vault.
   let split = 0;
   let elsewhere;
