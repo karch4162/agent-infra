@@ -86,8 +86,30 @@ Each tick, idempotent, resumable from the status files:
 | ci | `gh pr view --json statusCheckRollup` (every check counts; empty is pending) | `ci_green` or `done_held` |
 | challenge | Grok in the surviving worktree, read-only, diff written for it | `challenged` + verdict |
 | merge | `merge_policy.decide` over the PR body's `## Wave` block + checks + challenge | `done_merged` or `done_held`; tracker status + comment |
+| walk | in a repo with `.claude/wave/walk.sh`: each `done_held` run's PR while it is open (`state`, `headRefOid`, the body's `NOT VERIFIED IN BROWSER:` / `MIGRATION: yes` lines) | one walker per head sha, `runs/walk-<pr>-<sha7>/`; then one PR comment with its verdicts, `walk: {sha, outcome}` in the run's `status.json` (`running`, then `ok`, `finding` or `not walked`), and `human_held.md` unless `ok` |
 | spawn | `backlog_watch` (cap, slots, rating, sufficiency), plan loop when thin | a worker; daily cap counted only after the spawn succeeded |
 | closeout | `WAVE_CLOSEOUT_CMD` when `autonomy/closeout-pending.json` lists a merge and nothing is live; a merge writes the marker at once, so a later tick runs the closeout a killed or deferred tick owed. The marker records the closeout's pid: while it is alive no second closeout starts (one notice past the 60-min timeout), and a merge sha gh did not report is looked up again before closeout runs | `autonomy/closeout-last.log`; the marker is cleared once the command finishes, pass or fail |
+
+## Walking held PRs (INNOV-515)
+
+A held PR is a human's to merge, so the tick walks it first and posts what it saw. The walk is
+information only: the run stays `done_held` and nothing merges because of it.
+
+- One tick starts the walker and a later tick collects its report, since a walk outlives a tick.
+  The verdicts therefore appear one firing after the walk ends (or on the next `--loop` pass).
+- One walker at a time. It starts only when no worker or walker is live in this repo or any repo
+  the control folder lists, a worker slot is free, and neither `STOP` nor the budget pause is on.
+  Until its repo's tick collects it, it takes a worker slot, and no tick on the machine starts a worker or a closeout
+  (they share the local database). That tick runs `npm run db:start`, spawns first,
+  and walks the next PR only if nothing started. If `db:start` fails, the machine stays held: one notice, and every
+  tick retries it. Delete the `runs/walk-…` folder to stop waiting. A repo without that script has nothing to restore.
+- The walker always runs as an Orca worker, whatever `WAVE_RUNTIME` says, in a new worktree at the PR's head.
+  With Orca unreachable nothing starts: one notice per head, and every tick tries again.
+- A walker that is blocked, ends without a report, or runs past 2 hours (it is stopped first) counts as
+  `not walked`. That head is not walked again: push a commit, or remove `walk` from the run's
+  `status.json`. Its worktree is kept to look at; a completed walk's is removed.
+- Walkers are not tickets: they use neither the daily cap nor `WAVE_BUDGET_PER_DAY_USD`, and
+  `WAVE_ALLOWED_MODELS` does not gate them. A walker of a supervised `coordinator.sh` wave is not seen here.
 
 ## Watching workers in Orca
 

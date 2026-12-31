@@ -625,6 +625,8 @@ def orca_worker_state(st: dict[str, Any], run_dir: Path, orca: OrcaFn | None = N
 def run_alive(st: dict[str, Any], run_dir: Path, orca: OrcaFn | None = None) -> bool:
     """Is this run's worker live? A direct worker while its PID is; an Orca worker (no PID)
     until it writes summary.md or its terminal closes. Every live-worker count goes through here."""
+    if st.get("walker"):   # INNOV-515: holds the machine until its repo's tick has restored the database
+        return True        # and moved it out of "running"; a settled dispatch alone frees nothing
     if st.get("runtime") == "orca":
         return orca_worker_state(st, run_dir, orca)[0]
     return pid_alive(int(st.get("pid") or 0))

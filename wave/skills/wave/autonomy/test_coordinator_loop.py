@@ -1090,12 +1090,12 @@ class WalkPhase(unittest.TestCase):
     def test_walk_records_the_result_and_restarts_the_database_only_after_a_walker(self):
         cl.save(self.state(14))
         cl.walk()
-        self.assertNotIn("npm run db:start", self.ran)
+        self.assertNotIn("npm run db:start --if-present", self.ran)
         self.assertNotIn("walk", cl.load())
         d = self.gated(12); cl.save(d)
         self.summaries["integration"] = ("succeeded", "OK: /admin/users")
         cl.walk()
-        self.assertIn("npm run db:start", self.ran)
+        self.assertIn("npm run db:start --if-present", self.ran)
         self.assertIn("db:start back up", cl.load()["walk"])
 
 

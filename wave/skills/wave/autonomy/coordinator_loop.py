@@ -11,6 +11,7 @@ RUN, STATE, WAVE, MAIN = (os.environ.get(k, '') for k in ('RUN','STATE','WAVE_HO
 BASE = os.environ.get('BASE_BRANCH', '')
 WALK_SH = os.environ.get('WALK_SH', '')   # the repo's .claude/wave/walk.sh; absent = no walks
 REPO = os.environ.get('REPO_ID', '')   # Orca repo id, scopes the sweep
+BASH = 'bash'   # the tick sets Git's bash: a scheduler's PATH may find WSL's first
 CONFIG = os.environ.get('WAVE_CONFIG', '')   # the repo's config.env, as lib.sh resolved it
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 # gh and orca print UTF-8; Windows' locale default (cp1252) failed on a PR body's em dash (INNOV-480)
@@ -494,23 +495,40 @@ def build_integration(prs):
         git('worktree', 'remove', '--force', tmp); shutil.rmtree(tmp, ignore_errors=True)
     return branch, included, left
 
-def run_walker(name, checklist, place, where):
-    """One walker, waited on for its own worker_done. Returns (outcome, summary); a walker that
-    did not start or never reported is ('blocked', why)."""
-    p = subprocess.run(['bash', WALK_SH, name], input=checklist, capture_output=True, cwd=MAIN, **TEXT,
+def start_walker(name, checklist, place, where):
+    """(dispatch id, '') of a started walker, or (None, why it did not start)."""
+    p = subprocess.run([BASH, WALK_SH, name], input=checklist, capture_output=True, cwd=MAIN, **TEXT,
                        env=dict(os.environ, DRY_RUN='1'))
     if p.returncode or not p.stdout.strip():
-        return 'blocked', f'BLOCKED - walk.sh printed no prompt (exit {p.returncode})'
+        return None, f'BLOCKED - walk.sh printed no prompt (exit {p.returncode})'
     r = oj('orchestration', 'worker-start', '--run', RUN, '--spec', p.stdout + WALK_SUFFIX.format(where=where),
            '--agent', 'claude', *place)
     dispatch = r.get('dispatchId')
-    if not dispatch: return 'blocked', f'BLOCKED - walker {name} failed to start'
+    if not dispatch: return None, f'BLOCKED - walker {name} failed to start'
     WALKERS.append(name); log(f'walker {name} started on {where}; waiting')
+    return dispatch, ''
+
+def walker_report(messages, dispatch):
+    """The walker's (outcome, summary) among a Run's messages, or None when it has not reported."""
+    done = [m for m in messages if m.get('type') == 'worker_done' and payload(m).get('dispatchId') == dispatch]
+    return (payload(done[0]).get('outcome') or 'failed', done[0].get('body') or '') if done else None
+
+def restore_db():   # a walker resets the shared database; bring it back for the main checkout
+    try:   # no pipes: after a timeout, a grandchild holding one would keep run() waiting anyway
+        return subprocess.run('npm run db:start --if-present', shell=True, cwd=MAIN, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600).returncode == 0
+    except subprocess.TimeoutExpired: return False
+
+def run_walker(name, checklist, place, where):
+    """One walker, waited on for its own worker_done. Returns (outcome, summary); a walker that
+    did not start or never reported is ('blocked', why)."""
+    dispatch, why = start_walker(name, checklist, place, where)
+    if not dispatch: return 'blocked', why
     for _ in range(8):   # up to 2h; walk.sh time-boxes itself at ~45 min
         r = oj('orchestration', 'check', '--run', RUN, '--wait', '--types', 'worker_done', '--timeout-ms', '900000')
-        done = [m for m in r.get('messages', []) if m.get('type') == 'worker_done' and payload(m).get('dispatchId') == dispatch]
+        got = walker_report(r.get('messages', []), dispatch)
         if r.get('deliveryId'): oj('orchestration', 'check', '--run', RUN, '--ack', r['deliveryId'], '--timeout-ms', '1')
-        if done: return payload(done[0]).get('outcome') or 'failed', done[0].get('body') or ''
+        if got: return got
     return 'blocked', f'BLOCKED - walker {name} sent no worker_done in 2h'
 
 def walk_verdicts(summary, routes):
@@ -614,9 +632,7 @@ def walk():
     take_lock()
     try:
         d = load(); result = walk_phase(d)
-        if WALKERS:   # the walker reset the shared database; bring it back for the main checkout
-            ok = subprocess.run('npm run db:start', shell=True, cwd=MAIN, capture_output=True).returncode == 0
-            result += ' | db:start back up' if ok else ' | db:start NOT confirmed'
+        if WALKERS: result += ' | db:start back up' if restore_db() else ' | db:start NOT confirmed'
         if result: d['walk'] = result
         save(d)
     finally:
