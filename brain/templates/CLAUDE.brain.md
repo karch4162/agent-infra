@@ -107,6 +107,8 @@ This is not bookkeeping. While the carve-out was a machine-local, git-excluded f
   last_verified: <YYYY-MM-DD>
   confidence: high | medium | low
   status: current | superseded | falsified   # optional; absent means current
+  recheck_days: <days>                        # optional; only for a note no code can check (URL, prose or untracked source): re-confirm this often instead of every 180 days
+  confirmed_by: <github-handle>               # written by /brain:verify --confirm, with confirmed_on; never by hand or by an agent
   digest: <chats/<repo>/<digest>.md>          # optional; the git-ignored transcript a draft was distilled from — provenance, never an anchor
   ---
   ```
@@ -124,7 +126,7 @@ This is not bookkeeping. While the carve-out was a machine-local, git-excluded f
 - `/brain:save` — write a dated session log, refresh `hot.md`, append to `wiki/log.md`, (re)build changed repo graphs **at the standard scope**, ingest changed docs into the wiki (§15.6), sync mirrors, refresh the wiki graph, commit (allowlist only). The one end-of-session command.
 - `/brain:freshness` — wiki health check (orphans, dead links, stale `last_verified`, broken `source:`) → a review queue.
 - `/brain:tidy` — apply the mechanical tier of the freshness queue (source re-anchors, orphan hub-indexing, tag folds) as one approved batch via PR; never deletes notes or edits facts.
-- `/brain:verify [--max N]` — work the judgment tier of the freshness queue (stale `last_verified`, low `confidence`, dead links) with one subagent per finding against code; one PR per batch. Sets `status:` rather than rewriting a contradicted fact; never raises confidence to `high`.
+- `/brain:verify [--max N]` — work the judgment tier of the freshness queue (stale `last_verified`, low `confidence`, dead links) with one subagent per finding against code; one PR per batch. Sets `status:` rather than rewriting a contradicted fact; never raises confidence to `high`. `--confirm` asks a person about the notes no code can check and records who confirmed them.
 - `/brain:revise [note]` — apply verify's `line-drift` / `side-claim` evidence as body edits a person approves (cited `path:line` refs, or one wrong sentence), re-verify, bump `last_verified` if it holds; one PR. Never touches `status:`, never raises confidence to `high`.
 - `/brain:label` — name a graph mirror's communities vault-side from its `graph.json` (keyless, no repo checkout); preserves existing non-generic names, regenerates the `[[_COMMUNITY_*]]` stubs. Never resync a mirror to fix labels.
 - `/brain:promote` — guided draft→trusted triage (keep/merge/drop, frontmatter validation, filing + index) shipped as one PR; drafts older than 14 days are promote-or-drop, never left in staging.

@@ -216,9 +216,10 @@ jcount() {
 }
 BOX="$(mktemp -d "$TMPROOT/boxXXXXXX")"
 VAULT="$BOX/vault"
-mkdir -p "$VAULT/wiki" "$VAULT/logs"
+mkdir -p "$VAULT/wiki" "$VAULT/logs" "$VAULT/code"
+echo x >"$VAULT/code/x.ts"
 # CRLF throughout: the vault is autocrlf.
-printf -- '---\r\nid: old-note\r\ntags: [x, y]\r\nlast_verified: 2020-01-01\r\nconfidence: low   # drafts start low\r\n---\r\n# Old\r\nSee [[new-note]] and [[Gone Target]].\r\n' >"$VAULT/wiki/old-note.md"
+printf -- '---\r\nid: old-note\r\nsource: code/x.ts\r\ntags: [x, y]\r\nlast_verified: 2020-01-01\r\nconfidence: low   # drafts start low\r\n---\r\n# Old\r\nSee [[new-note]] and [[Gone Target]].\r\n' >"$VAULT/wiki/old-note.md"
 printf -- '---\r\nid: new-note\r\ntags: [x, y]\r\nlast_verified: 2099-01-01\r\nconfidence: medium\r\n---\r\n# New\r\nSee [[old-note]].\r\n' >"$VAULT/wiki/new-note.md"
 (
   cd "$BOX" || exit 99
@@ -486,8 +487,9 @@ done
 BOX="$(mktemp -d "$TMPROOT/boxXXXXXX")"
 VAULT="$BOX/vault"
 mkdir -p "$VAULT/wiki"
+mkdir -p "$VAULT/code"; echo x >"$VAULT/code/x.ts"
 st_note() {
-  printf -- "---\r\nid: $1\r\ntags: [x, y]\r\nlast_verified: 2020-01-01\r\n$2---\r\n# $1\r\nSee [[st-sup]] [[st-fal]] [[st-cur]] [[st-none]].\r\n" >"$VAULT/wiki/$1.md"
+  printf -- "---\r\nid: $1\r\nsource: code/x.ts\r\ntags: [x, y]\r\nlast_verified: 2020-01-01\r\n$2---\r\n# $1\r\nSee [[st-sup]] [[st-fal]] [[st-cur]] [[st-none]].\r\n" >"$VAULT/wiki/$1.md"
 }
 st_note st-sup 'status: superseded\r\n'
 st_note st-fal 'status: "falsified"   # disproven 2026-10\r\n'
@@ -527,6 +529,63 @@ if grep -qF 'gone-b' "$BOX/out.md"; then
 else
   fail "async-stdout/markdown-complete" "got: [$(head -c 300 "$BOX/out.md")]"
 fi
+
+# --- 11. stale notes code cannot check are their own kind (INNOV-523) --------
+# Contract: no source that any machine could check (a URL, prose, declared
+# untracked) → `stale-uncheckable` with the anchor-* subtype, on a 180-day clock
+# or the note's own recheck_days. A source that needs a repair stays `stale` at
+# 45 days with check: fix. One verified source keeps the note on the code path.
+BOX="$(mktemp -d "$TMPROOT/boxXXXXXX")"
+VAULT="$BOX/vault"
+mkdir -p "$VAULT/wiki" "$VAULT/code" "$VAULT/graphify/gone-repo"
+echo x >"$VAULT/code/x.ts"
+ago() { node -e 'const d=new Date(Date.now()-864e5*process.argv[1]);process.stdout.write(d.toISOString().slice(0,10))' "$1"; }
+D100="$(ago 100)"; D200="$(ago 200)"
+un() { # un <name> <last_verified> <extra frontmatter lines, \r\n-terminated>
+  printf -- "---\r\nid: $1\r\ntags: [x, y]\r\nlast_verified: $2\r\n$3---\r\n# $1\r\n" >"$VAULT/wiki/$1.md"
+}
+un url "$D200" 'source: https://example.com/a\r\n'
+un none "$D200" ''
+un prose "$D200" 'source: code review with the team\r\n'
+un untracked "$D200" 'source: ~/x/y.js\r\nsource_untracked: true\r\n'
+un untracked-bare "$D200" 'source_untracked: true\r\n'
+un url-young "$D100" 'source: https://example.com/a\r\n'
+un url-short "$D100" 'source: https://example.com/a\r\nrecheck_days: 90   # moves fast\r\n'
+un url-long "$D200" 'source: https://example.com/a\r\nrecheck_days: 365\r\n'
+un url-bad "$D200" 'source: https://example.com/a\r\nrecheck_days: never\r\n'
+un code-long "$D100" 'source: code/x.ts\r\nrecheck_days: 365\r\n'
+un mixed "$D100" 'source: https://example.com/a; code/x.ts\r\n'
+un noclone "$D100" 'source: gone-repo/a.ts\r\n'
+un noclone-url "$D100" 'source: https://example.com/a; gone-repo/a.ts\r\n'
+# A bare file name is a file somebody can read, only without its repo; a bare domain is not.
+echo r >"$VAULT/Makefile"
+un bare-file "$D100" 'source: README.md#setup (intro)\r\n'
+un bare-line "$D100" 'source: decided in a meeting; utils.ts:42\r\n'
+un bare-noext "$D100" 'source: Makefile\r\n'
+un quoted-file "$D100" 'source: "README.md"   # intro\r\n'
+un quoted-code "$D100" "source: 'code/x.ts'\r\n"
+un quoted-url "$D200" 'source: "https://example.com/a"\r\n'
+un comma-files "$D100" 'source: README.md, DESIGN.md\r\n'
+un list-block "$D100" 'source:\r\n  - code/x.ts\r\n'
+un list-flow "$D100" 'source: [README.md]\r\n'
+un two-anchors "$D100" 'source: gone-repo/a.ts #L1; code/x.ts\r\n'
+un bare-domain "$D200" 'source: example.com\r\n'
+( cd "$BOX" && BRAIN_ROOT="$VAULT" node "$FRESH" --json ) >"$BOX/out.json" 2>/dev/null
+( cd "$BOX" && BRAIN_ROOT="$VAULT" node "$FRESH" --stdout ) >"$BOX/out.md" 2>/dev/null
+got="$(node -e 'const a=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).filter(f=>f.kind==="stale-uncheckable");
+  process.stdout.write(a.map(f=>f.note.slice(5,-3)+":"+f.subtype+":"+f.interval).sort().join(" "))' "$BOX/out.json")"
+want='bare-domain:anchor-missing:180 none:anchor-missing:180 prose:anchor-missing:180 quoted-url:anchor-unverifiable:180 untracked-bare:anchor-untracked:180 untracked:anchor-untracked:180 url-bad:anchor-unverifiable:180 url-short:anchor-unverifiable:90 url:anchor-unverifiable:180'
+if [[ "$got" == "$want" ]]; then pass "uncheckable/kind-subtype-interval"; else fail "uncheckable/kind-subtype-interval" "want [$want]" "got  [$got]"; fi
+got="$(node -e 'const a=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).filter(f=>f.kind==="stale");
+  process.stdout.write(a.map(f=>f.note.slice(5,-3)+":"+f.check).sort().join(" "))' "$BOX/out.json")"
+want='bare-file:fix bare-line:fix bare-noext:fix code-long:code comma-files:fix list-block:fix list-flow:fix mixed:code noclone-url:fix noclone:fix quoted-code:code quoted-file:fix two-anchors:code'
+if [[ "$got" == "$want" ]]; then pass "uncheckable/code-clock-unchanged"; else fail "uncheckable/code-clock-unchanged" "want [$want]" "got  [$got]"; fi
+if grep -qF '(9)' <(grep '^## Stale notes code cannot check' "$BOX/out.md") && grep -qF 'Stale notes (last_verified > 45d) (13)' "$BOX/out.md"; then
+  pass "uncheckable/markdown-separate-counts"
+else
+  fail "uncheckable/markdown-separate-counts" "got: [$(grep '^## Stale' "$BOX/out.md")]"
+fi
+counted_matches_total uncheckable "$BOX/out.json" "$BOX/out.md"
 
 # ================================================================= SUMMARY ==
 echo

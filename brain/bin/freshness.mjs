@@ -8,7 +8,10 @@
 //   1. Dead [[wikilinks]]   — a link target that resolves to no note / stub / report
 //   2. Orphan notes         — a note nothing links to (not in index.md, not linked)
 //   3. Stale last_verified  — frontmatter date older than --stale-days (default 45);
-//                             a superseded/falsified `status:` is never stale
+//                             a superseded/falsified `status:` is never stale.
+//                             A note no code can check (URL, prose or untracked
+//                             source) is its own list, on a 180-day clock or the
+//                             note's `recheck_days:` (INNOV-523)
 //   4. Broken source anchors— a `source:` file path that no longer exists on disk
 //   5. hot.md over budget   — the rolling cache exceeds its word budget (accretion)
 //   6. Malformed enums      — `confidence:` not exactly high|medium|low, or a present
@@ -38,7 +41,7 @@ import { join, basename, relative } from 'node:path';
 // revisions, the three-state verdict) lives in ONE place and is shared with
 // check-anchors.mjs — see brain/bin/anchors.mjs. Two implementations of one
 // resolver is the defect, not the convenience.
-import { buildAnchorContext, classifyAnchors, parseFrontmatter, noteTags, enumValue, stripComment, malformedEnums, fileAliases } from './anchors.mjs';
+import { buildAnchorContext, classifyAnchors, noteCheck, parseFrontmatter, noteTags, enumValue, stripComment, malformedEnums, fileAliases } from './anchors.mjs';
 import { isMetaNote } from './wiki-meta.mjs';
 import { scriptVault } from './lib/vault.mjs';
 
@@ -48,6 +51,9 @@ const argVal = (flag) => (argv.indexOf(flag) >= 0 ? argv[argv.indexOf(flag) + 1]
 const VAULT = argVal('--vault') || scriptVault();
 
 const STALE_DAYS = Number(argVal('--stale-days')) || 45;
+// Notes code cannot check (noteCheck: `person`) do not go stale on the code clock:
+// a decision or a research note changes slower than the code does (INNOV-523).
+const UNCHECKABLE_DAYS = 180;
 // hot.md targets ~500 words (see the save skill); flag past 1.5x so a slightly
 // long-but-honest cache doesn't nag, while real accretion always trips it.
 const HOT_MAX_WORDS = Number(argVal('--hot-max-words')) || 750;
@@ -158,6 +164,7 @@ const today = new Date();
 const deadLinks = [];
 const orphans = [];
 const stale = [];
+const staleUncheckable = []; // stale, and only a person can re-check it (INNOV-523)
 const brokenSources = [];
 const unverifiableSources = [];
 const areaMismatchSources = [];
@@ -196,7 +203,10 @@ for (const n of parsed) {
   // 6. enum fields (INNOV-294) — the rule lives in anchors.mjs, shared with the
   //    promote gate.
   for (const b of malformedEnums(n.fm)) badEnums.push({ from: rel, ...b });
-  if (enumValue(n.fm.confidence ?? '') === 'low') lowConfidence.push({ from: rel });
+
+  const anchors = classifyAnchors(ANCHORS, { rel, source: n.fm.source, sourceUntracked: n.fm.source_untracked });
+  const how = noteCheck(ANCHORS, rel, n.fm, anchors);
+  if (enumValue(n.fm.confidence ?? '') === 'low') lowConfidence.push({ from: rel, how });
 
   // 7. owner (INNOV-298) — one canonical spelling per person, the GitHub handle.
   if (PEOPLE) {
@@ -211,8 +221,12 @@ for (const n of parsed) {
     const d = new Date(n.fm.last_verified);
     if (!isNaN(d)) {
       const ageDays = Math.floor((today - d) / 86400000);
-      if (ageDays > STALE_DAYS)
-        stale.push({ from: rel, date: n.fm.last_verified, age: ageDays });
+      if (how.check === 'person') {
+        const own = enumValue(n.fm.recheck_days ?? '');
+        const interval = /^[1-9]\d*$/.test(own) ? Number(own) : UNCHECKABLE_DAYS;
+        if (ageDays > interval) staleUncheckable.push({ from: rel, date: n.fm.last_verified, age: ageDays, interval, how });
+      } else if (ageDays > STALE_DAYS)
+        stale.push({ from: rel, date: n.fm.last_verified, age: ageDays, how });
     }
   }
 
@@ -223,7 +237,7 @@ for (const n of parsed) {
   //    re-anchoring notes that were already correct. The classification itself
   //    lives in anchors.mjs — shared verbatim with the /brain:promote gate
   //    (check-anchors.mjs), so both answer this question identically.
-  for (const a of classifyAnchors(ANCHORS, { rel, source: n.fm.source, sourceUntracked: n.fm.source_untracked })) {
+  for (const a of anchors) {
     if (a.state === 'broken')
       brokenSources.push({
         from: a.from,
@@ -361,7 +375,9 @@ L.push('');
 L.push(
   `**Scanned ${parsed.length} notes.** ` +
     `Dead links: ${deadLinks.length} · Orphans: ${orphans.length} · ` +
-    `Stale (>${STALE_DAYS}d): ${stale.length} · Broken sources: ${brokenSources.length}` +
+    `Stale (>${STALE_DAYS}d): ${stale.length} · ` +
+    (staleUncheckable.length ? `Stale, needs a person: ${staleUncheckable.length} · ` : '') +
+    `Broken sources: ${brokenSources.length}` +
     (areaMismatchSources.length ? ` · Wrong-repo anchors: ${areaMismatchSources.length}` : '') +
     (unverifiableSources.length ? ` · Unverifiable sources: ${unverifiableSources.length}` : '') +
     ` · No tags: ${noTags.length}` +
@@ -386,6 +402,9 @@ function section(title, items, render) {
 section('Dead `[[wikilinks]]`', deadLinks, (d) => `\`${d.target}\` — linked from [${d.from}](${d.from}), resolves to nothing`);
 section('Orphan notes (nothing links here)', orphans, (o) => `[${o}](${o})`);
 section(`Stale notes (last_verified > ${STALE_DAYS}d)`, stale, (s) => `[${s.from}](${s.from}) — last_verified ${s.date} (${s.age}d old)`);
+if (staleUncheckable.length)
+  section('Stale notes code cannot check (a person re-confirms: `/brain:verify --confirm`)', staleUncheckable, (s) =>
+    `[${s.from}](${s.from}) — last_verified ${s.date} (${s.age}d old, due every ${s.interval}d, ${s.how.subtype})`);
 section('Broken `source:` anchors', brokenSources, (b) => `[${b.from}](${b.from}) — source \`${b.source}\` not found (looked: \`${b.looked}\`)`);
 if (areaMismatchSources.length) {
   L.push(`## \`source:\` anchors resolving into a different repo than the note's area (${areaMismatchSources.length})`);
@@ -545,7 +564,7 @@ L.push('');
 // The lists that make up the review total. --json marks a finding `counted`
 // by membership here (INNOV-374), so the flag and the total cannot drift.
 const countedLists = new Set([
-  deadLinks, orphans, stale, brokenSources,
+  deadLinks, orphans, stale, staleUncheckable, brokenSources,
   areaMismatchSources,
   noFrontmatter, noTags, badEnums, badOwners, detachedKnowledge, hotBloat,
   mirrorIslands, genericLabelRepos, noReportRepos,
@@ -565,7 +584,8 @@ if (TO_JSON) {
   const add = (kind, list, fields) => { for (const x of list) findings.push({ kind, ...fields(x), counted: countedLists.has(list) }); };
   add('dead-link', deadLinks, (d) => ({ note: d.from, target: d.target }));
   add('orphan', orphans, (o) => ({ note: o }));
-  add('stale', stale, (s) => ({ note: s.from, date: s.date, age: s.age }));
+  add('stale', stale, (s) => ({ note: s.from, date: s.date, age: s.age, ...s.how }));
+  add('stale-uncheckable', staleUncheckable, (s) => ({ note: s.from, date: s.date, age: s.age, interval: s.interval, ...s.how }));
   add('broken-source', brokenSources, (b) => ({ note: b.from, source: b.source, looked: b.looked }));
   add('wrong-repo-source', areaMismatchSources, (a) => ({ note: a.from, source: a.source, repo: a.repo, area: a.area }));
   add('unverifiable-source', unverifiableSources, (u) => ({ note: u.from, source: u.source, repo: u.repo, reason: u.reason ?? 'no-checkout' }));
@@ -580,7 +600,7 @@ if (TO_JSON) {
   add('hot-over-budget', hotBloat, (h) => ({ note: 'wiki/hot.md', words: h.words, max: h.max }));
   add('mirror-island', mirrorIslands, (c) => ({ files: c.length, sample: c.map(relf).slice(0, 3) }));
   add('detached-cluster', detachedKnowledge, (c) => ({ files: c.length, notes: c.filter(isKnowledge).map(relf) }));
-  add('low-confidence', lowConfidence, (l) => ({ note: l.from }));
+  add('low-confidence', lowConfidence, (l) => ({ note: l.from, ...l.how }));
   process.stdout.write(JSON.stringify(findings, null, 2) + '\n');
 } else if (TO_STDOUT) {
   process.stdout.write(report);
@@ -589,7 +609,7 @@ if (TO_JSON) {
   writeFileSync(out, report, 'utf8');
   console.log(`Freshness report written: ${relative(VAULT, out).replace(/\\/g, '/')}`);
   console.log(
-    `  ${total} issue(s) — dead:${deadLinks.length} orphan:${orphans.length} stale:${stale.length} src:${brokenSources.length}` +
+    `  ${total} issue(s) — dead:${deadLinks.length} orphan:${orphans.length} stale:${stale.length}${staleUncheckable.length ? ` stale-uncheckable:${staleUncheckable.length}` : ''} src:${brokenSources.length}` +
       (unverifiableSources.length ? ` (+${unverifiableSources.length} unverifiable, no checkout)` : '')
   );
 }
