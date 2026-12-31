@@ -100,6 +100,15 @@ refused broken-source 'source needs a repair' "$(yes_line wiki/broken.md)" --by 
 refused status-marked 'status: superseded' "$(yes_line wiki/old.md)" --by octocat
 refused draft 'draft' "$(yes_line wiki/_drafts/d.md)" --by octocat
 refused path-escape 'note path' "$(yes_line wiki/../brain.md)" --by octocat
+refused dot-segment-draft 'resolves elsewhere' "$(yes_line wiki/./_drafts/d.md)" --by octocat
+refused dot-segment-duplicate 'resolves elsewhere' "$(yes_line wiki/./lf.md)" --by octocat
+# A linked folder leading out of the vault (a junction: no privilege needed on Windows).
+mkdir -p "$TMPROOT/outside"; cp "$VAULT/wiki/lf.md" "$TMPROOT/outside/o.md"; OUT_BEFORE="$(cksum <"$TMPROOT/outside/o.md")"
+node -e 'require("fs").symlinkSync(process.argv[1],process.argv[2],"junction")' "$TMPROOT/outside" "$VAULT/wiki/linked"
+BEFORE="$(sum)"
+refused symlink-escape 'resolves elsewhere' "$(yes_line wiki/linked/o.md)" --by octocat
+check "refuse/symlink-target-untouched" "$([[ "$(cksum <"$TMPROOT/outside/o.md")" == "$OUT_BEFORE" ]]; echo $?)" "the file outside the vault changed"
+node -e 'require("fs").unlinkSync(process.argv[1])' "$VAULT/wiki/linked"; BEFORE="$(sum)"
 refused missing-note 'no such note' "$(yes_line wiki/nope.md)" --by octocat
 refused duplicate 'answered twice' "$(yes_line wiki/lf.md)" --by octocat
 refused unknown-answer 'answer' '{"note":"wiki/cur.md","answer":"yes"}' --by octocat

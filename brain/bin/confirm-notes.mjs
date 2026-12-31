@@ -29,8 +29,8 @@
 //
 // Pure Node, no deps.
 
-import { readFileSync, writeFileSync, existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { readFileSync, writeFileSync, existsSync, realpathSync } from 'node:fs';
+import { join, relative } from 'node:path';
 import { buildAnchorContext, parseFrontmatter, enumValue, noteCheck } from './anchors.mjs';
 import { scriptVault } from './lib/vault.mjs';
 
@@ -75,6 +75,10 @@ readFileSync(file, 'utf8').split(/\r?\n/).forEach((l, i) => {
   if (typeof note !== 'string' || !/^wiki\/[^\\]+\.md$/.test(note) || note.split('/').includes('..')) return refuse('not a wiki/ note path');
   if (note.startsWith('wiki/_drafts/')) return refuse('a draft (/brain:promote owns drafts)');
   if (!existsSync(join(vault, note))) return refuse('no such note');
+  // The answer must name the note by its real path: a `./`, a case variant or a
+  // symlink would slip past the draft and answered-twice checks, or write outside.
+  const real = relative(realpathSync.native(vault), realpathSync.native(join(vault, note))).replace(/\\/g, '/');
+  if (real !== note) return refuse('not a wiki/ note path (it resolves elsewhere)');
   if (seen.has(note)) return refuse('answered twice');
   seen.add(note);
 
