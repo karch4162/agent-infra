@@ -562,18 +562,25 @@ echo r >"$VAULT/Makefile"
 un bare-file "$D100" 'source: README.md#setup (intro)\r\n'
 un bare-line "$D100" 'source: decided in a meeting; utils.ts:42\r\n'
 un bare-noext "$D100" 'source: Makefile\r\n'
+un quoted-file "$D100" 'source: "README.md"   # intro\r\n'
+un quoted-code "$D100" "source: 'code/x.ts'\r\n"
+un quoted-url "$D200" 'source: "https://example.com/a"\r\n'
+un comma-files "$D100" 'source: README.md, DESIGN.md\r\n'
+un list-block "$D100" 'source:\r\n  - code/x.ts\r\n'
+un list-flow "$D100" 'source: [README.md]\r\n'
+un two-anchors "$D100" 'source: gone-repo/a.ts #L1; code/x.ts\r\n'
 un bare-domain "$D200" 'source: example.com\r\n'
 ( cd "$BOX" && BRAIN_ROOT="$VAULT" node "$FRESH" --json ) >"$BOX/out.json" 2>/dev/null
 ( cd "$BOX" && BRAIN_ROOT="$VAULT" node "$FRESH" --stdout ) >"$BOX/out.md" 2>/dev/null
 got="$(node -e 'const a=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).filter(f=>f.kind==="stale-uncheckable");
   process.stdout.write(a.map(f=>f.note.slice(5,-3)+":"+f.subtype+":"+f.interval).sort().join(" "))' "$BOX/out.json")"
-want='bare-domain:anchor-missing:180 none:anchor-missing:180 prose:anchor-missing:180 untracked-bare:anchor-untracked:180 untracked:anchor-untracked:180 url-bad:anchor-unverifiable:180 url-short:anchor-unverifiable:90 url:anchor-unverifiable:180'
+want='bare-domain:anchor-missing:180 none:anchor-missing:180 prose:anchor-missing:180 quoted-url:anchor-unverifiable:180 untracked-bare:anchor-untracked:180 untracked:anchor-untracked:180 url-bad:anchor-unverifiable:180 url-short:anchor-unverifiable:90 url:anchor-unverifiable:180'
 if [[ "$got" == "$want" ]]; then pass "uncheckable/kind-subtype-interval"; else fail "uncheckable/kind-subtype-interval" "want [$want]" "got  [$got]"; fi
 got="$(node -e 'const a=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).filter(f=>f.kind==="stale");
   process.stdout.write(a.map(f=>f.note.slice(5,-3)+":"+f.check).sort().join(" "))' "$BOX/out.json")"
-want='bare-file:fix bare-line:fix bare-noext:fix code-long:code mixed:code noclone-url:fix noclone:fix'
+want='bare-file:fix bare-line:fix bare-noext:fix code-long:code comma-files:fix list-block:fix list-flow:fix mixed:code noclone-url:fix noclone:fix quoted-code:code quoted-file:fix two-anchors:code'
 if [[ "$got" == "$want" ]]; then pass "uncheckable/code-clock-unchanged"; else fail "uncheckable/code-clock-unchanged" "want [$want]" "got  [$got]"; fi
-if grep -qF '(8)' <(grep '^## Stale notes code cannot check' "$BOX/out.md") && grep -qF 'Stale notes (last_verified > 45d) (7)' "$BOX/out.md"; then
+if grep -qF '(9)' <(grep '^## Stale notes code cannot check' "$BOX/out.md") && grep -qF 'Stale notes (last_verified > 45d) (13)' "$BOX/out.md"; then
   pass "uncheckable/markdown-separate-counts"
 else
   fail "uncheckable/markdown-separate-counts" "got: [$(grep '^## Stale' "$BOX/out.md")]"

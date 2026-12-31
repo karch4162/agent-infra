@@ -270,6 +270,10 @@ export function buildAnchorContext(vault) {
   return { vault, covered, reposDir, repoByName, claimed, remoteByName, identity, ignored: new Map() };
 }
 
+/** A `source:` value without the YAML quotes around the whole of it. Not enumValue:
+ *  that drops everything after ` #`, and `a.ts #L1; b.ts` holds two anchors. */
+const unquoteSource = (raw) => raw.trim().replace(/^(["'])((?:(?!\1).)*)\1\s*(?:#.*)?$/, '$2');
+
 /**
  * Classify every anchor in one note's `source:` frontmatter value.
  *
@@ -297,7 +301,7 @@ export function classifyAnchors(ctx, note) {
   }
   if (!note.source) return out;
 
-  for (const srcRaw of note.source.split(';')) {
+  for (const srcRaw of unquoteSource(note.source).split(';')) {
     let src = srcRaw.trim().split('#')[0].trim().replace(/\s*\(.*$/, '');
     // Free-text suffix after an em dash ("path — measured 2026-08-19 against
     // plugin 0.2.33") is annotation, not filename. Strip it BEFORE the @rev
@@ -427,8 +431,8 @@ export function classifyAnchors(ctx, note) {
  *   person — no machine could check any source: a PR/URL, prose, no `source:`, or
  *            declared untracked. Only a person's answer settles it.
  *   fix    — the source names a file this machine cannot reach (broken, wrong
- *            repo, not cloned, unfetched rev, unknown repo, git-ignored, or a bare
- *            file name with no repo). Repair
+ *            repo, not cloned, unfetched rev, unknown repo, git-ignored, a bare
+ *            file name with no repo, or a value that is not one line). Repair
  *            the anchor or the checkout first; confirming it by hand would skip
  *            code that can be read.
  * @returns {{check: 'code'|'person'|'fix', subtype?: string, reason?: string}}
@@ -443,7 +447,10 @@ export function noteCheck(ctx, rel, fm, anchors = classifyAnchors(ctx, { rel, so
   if (/^(true|yes)$/i.test(fm.source_untracked || '')) return { check: 'person', subtype: 'anchor-untracked' };
   // classifyAnchors skips a segment with no slash as prose, but `README.md` names a
   // file somebody can read; it only lacks its repo. A bare domain is not a file.
-  const bare = (fm.source || '').split(';').map((s) => s.split('#')[0].replace(/\s*\(.*$/, '').replace(/\s+—.*$/, '').trim().replace(/@[^@]*$/, '').replace(/:\d+(-\d+)?$/, ''));
+  const source = unquoteSource(fm.source || '');
+  // `source:` as a YAML list or block: the flat parser cannot read it, and it may name code.
+  if ('source' in fm && /^([[{|>]|$)/.test(source)) return { check: 'fix', subtype: 'anchor-missing', reason: 'not-one-line' };
+  const bare = source.split(/[;,]/).map((s) => s.split('#')[0].replace(/\s*\(.*$/, '').replace(/\s+—.*$/, '').trim().replace(/@[^@]*$/, '').replace(/:\d+(-\d+)?$/, ''));
   if (bare.some((s) => /^[\w.-]*\w$/.test(s) && ((/\.[A-Za-z]\w*$/.test(s) && !/\.(com|org|net|io|ai|dev|app|co)$/i.test(s)) || existsSync(join(ctx.vault, s)))))
     return { check: 'fix', subtype: 'anchor-missing', reason: 'no-repo' };
   return { check: 'person', subtype: anchors.length ? 'anchor-unverifiable' : 'anchor-missing' };
