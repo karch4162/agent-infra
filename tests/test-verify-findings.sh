@@ -165,14 +165,18 @@ printf -- '---\r\naliases:\r\n  - _COMMUNITY_Other Label\r\n---\r\n# stub\r\n' >
 queue
 check "queue/alias-change-requeues-dead-link" "$([[ "$(qcount work wiki/d.md)" == 1 ]]; echo $?)" "q: [$(cat "$TMPROOT/q.txt")]"
 
-# --- 7c. the dead-link brief searches community stubs (INNOV-402) ------------
+# --- 7c. community links go to the resolver, not a subagent (INNOV-519) -------
 # A dead [[_COMMUNITY_*]] link has no stub by name or alias, so only the old
-# stub's members can point at its relabeled successor. Without this the
-# subagent searches wiki/ alone and every stub link comes back `none`.
-BRIEF="$(grep -F '**Dead link:**' "$REPO_ROOT/brain/skills/verify/SKILL.md" | tr -d '\r')"
-for want in 'graphify/*/communities' 'members:' 'stub basename as `replacement`'; do
-  check "skill/dead-link-brief-has:$want" "$([[ "$BRIEF" == *"$want"* ]]; echo $?)" "verify/SKILL.md dead-link brief must carry: $want"
+# stub's members can point at its successor. INNOV-402 put that member count in
+# the subagent brief; INNOV-519 moved it to resolve-community-links.mjs
+# (tests/test-resolve-community-links.sh). The skill must send them there, and
+# the brief must no longer tell a subagent to do the count.
+SKILL7="$(tr -d '\r' <"$REPO_ROOT/brain/skills/verify/SKILL.md")"
+BRIEF="$(grep -F '**Dead link:**' <<<"$SKILL7")"
+for want in 'resolve-community-links.mjs" resolve' 'resolve-community-links.mjs apply' '`split`' '`removed`'; do
+  check "skill/community-links-scripted:$want" "$([[ "$SKILL7" == *"$want"* ]]; echo $?)" "verify/SKILL.md must carry: $want"
 done
+check "skill/dead-link-brief-no-member-count" "$([[ -n "$BRIEF" && "$BRIEF" != *'members:'* && "$BRIEF" != *'diff-filter'* ]]; echo $?)" "verify/SKILL.md dead-link brief still tells a subagent to count stub members"
 
 # --- 7d. --path narrows work items only; record keeps the rest (INNOV-484) ---
 mkdir -p "$VAULT/wiki/kds" "$VAULT/wiki/kds-legacy" "$VAULT/wiki/pos"
@@ -211,6 +215,26 @@ record
 check "path/trimmed-scan-prunes" "$([[ "$(field wiki/pos/p1.md 'r')" == MISSING ]]; echo $?)" "p1: [$(field wiki/pos/p1.md 'JSON.stringify(r)')]"
 SKILL1="$(tr -d '\r' <"$REPO_ROOT/brain/skills/verify/SKILL.md")"
 check "skill/documents-path" "$([[ "$SKILL1" == *'--path'* && "$SKILL1" == *'never filter'* ]]; echo $?)" "verify/SKILL.md must document --path and that record's scan is never filtered"
+
+# --- 7e. community links are not counted against --max (INNOV-519) ------------
+mkdir -p "$VAULT/wiki/mx"
+note mx/m1 0 2099-01-01 medium 'Code: [[_COMMUNITY_Dead One]] [[_COMMUNITY_Dead Two]]'
+note mx/m2 1 2099-01-01 medium 'See [[Missing Note A]].'
+note mx/m3 0 2099-01-01 medium 'See [[Missing Note B]].'
+scan; queue --path wiki/mx/ --max 1
+check "max/community-links-exempt" "$([[ "$(qcount work wiki/mx/m1.md)" == 2 ]]; echo $?)" "q: [$(cat "$TMPROOT/q.txt")]"
+# Negative control: the two ordinary dead links still share the budget of 1.
+check "max/other-dead-links-still-capped" "$([[ "$(( $(qcount work wiki/mx/m2.md) + $(qcount work wiki/mx/m3.md) ))" == 1 ]]; echo $?)" "q: [$(cat "$TMPROOT/q.txt")]"
+# record takes the resolver's verdicts, and refuses a split that names no stub.
+cp "$FIND" "$TMPROOT/before.json"
+printf '%s\n' '{"note":"wiki/mx/m1.md","kind":"dead-link","target":"_COMMUNITY_Dead One","verdict":"split","reason":"no replacements named"}' >"$TMPROOT/v.jsonl"
+record; rc=$?
+check "record/refuses-split-without-replacements" "$([[ $rc -ne 0 ]] && cmp -s "$FIND" "$TMPROOT/before.json"; echo $?)" "rc=$rc out: [$(cat "$TMPROOT/r.txt")]"
+printf '%s\n' '{"note":"wiki/mx/m1.md","kind":"dead-link","target":"_COMMUNITY_Dead One","verdict":"split","replacements":["_COMMUNITY_A","_COMMUNITY_B"],"reason":"cited"}' \
+  '{"note":"wiki/mx/m1.md","kind":"dead-link","target":"_COMMUNITY_Dead Two","verdict":"removed","reason":"gone"}' >"$TMPROOT/v.jsonl"
+record; rc=$?
+check "record/stores-split-and-removed" "$([[ $rc -eq 0 ]] && node -e 'const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).filter(x=>x.note==="wiki/mx/m1.md");
+  process.exit(r.length===2&&r.some(x=>x.verdict==="split"&&x.replacements.length===2)&&r.some(x=>x.verdict==="removed")?0:1)' "$FIND"; echo $?)" "rc=$rc out: [$(cat "$TMPROOT/r.txt")]"
 
 # --- 8. the file is on the save path ------------------------------------------
 check "saveinclude/logs" "$(grep -qx 'logs/' "$REPO_ROOT/brain/templates/saveinclude"; echo $?)" "logs/ missing from brain/templates/saveinclude"
