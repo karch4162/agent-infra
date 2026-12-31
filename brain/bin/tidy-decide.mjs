@@ -296,7 +296,8 @@ function linkQuestions(vault, scan, verify) {
     const cands = [];
     const old = oldStub(vault, d.target);
     if (old) {
-      const was = new Set(yamlList(frontmatterOf(old.text) + '\n', 'members'));
+      const oldList = (key) => yamlList(frontmatterOf(old.text) + '\n', key);
+      const was = new Set([...oldList('members'), ...oldList('split_members')]); // a split stub (INNOV-524) has only the second
       const dir = join(vault, old.file.split('/').slice(0, -1).join('/'));
       const ranked = walk(dir).map((f) => {
         const now = yamlList(frontmatterOf(readFileSync(f, 'utf8')) + '\n', 'members');

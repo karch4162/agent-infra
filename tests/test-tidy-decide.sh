@@ -112,6 +112,7 @@ stub() { # stub <file-base> <alias|-> <member...>
 echo '{}' >"$VAULT/graphify/alpha/graph.json"
 stub "_COMMUNITY_Old Name" - a b c
 stub "_COMMUNITY_Community 5" "_COMMUNITY_Aliased Label" c y
+sed -i 's/^members:/split_members:/' "$VAULT/graphify/alpha/communities/_COMMUNITY_Community 5.md" # a split stub (INNOV-524)
 stub "_COMMUNITY_Acc ${EMDASH} Floor" - y z
 commit "$VAULT" "old stubs"
 rm "$VAULT/graphify/alpha/communities/"*.md

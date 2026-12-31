@@ -25,6 +25,10 @@
 // stubs by member overlap (Jaccard >= 0.5, greedy best-first) and reuse the prior
 // filename, carrying the new label as an alias.
 //
+// A linked name whose community splits with no majority successor gets a link-only
+// "split into" stub (INNOV-524). Its old members sit under `split_members:`, never
+// `members:`, so no reader takes it for a live community.
+//
 // The VAULT is the cwd project's binding → $BRAIN_ROOT (→ $CLAUDE_PROJECT_DIR → cwd); the script
 // lives in the plugin, not the vault, so it can't use its own location.
 //
@@ -33,11 +37,12 @@
 // Output is fully regenerated each run — never hand-edit the stubs.
 
 import { readFileSync, writeFileSync, readdirSync, mkdirSync, rmSync, existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { fileAliases } from './anchors.mjs';
 import { foldCommunityName, nameKey } from './community-name.mjs';
-import { isNamedLabel } from './label-guard.mjs';
+import { GENERIC_LABEL, isNamedLabel } from './label-guard.mjs';
 import { scriptVault } from './lib/vault.mjs';
+import { isMetaNote } from './wiki-meta.mjs';
 
 const VAULT = scriptVault();
 
@@ -60,6 +65,42 @@ function targetFor(name) {
     backlink: hasNs ? `${name}-GRAPH_REPORT` : 'GRAPH_REPORT',
     graphPath: join(dir, 'graph.json'),
   };
+}
+
+// nameKey of every _COMMUNITY_ name a wiki note links, drafts included. The same
+// notes and link reading as freshness.mjs, which reports the dead ones.
+let linkedCache;
+function linkedNames() {
+  if (linkedCache) return linkedCache;
+  linkedCache = new Set();
+  const wiki = join(VAULT, 'wiki');
+  if (!existsSync(wiki)) return linkedCache;
+  for (const rel of readdirSync(wiki, { recursive: true })) {
+    if (!rel.endsWith('.md') || isMetaNote(rel) || basename(rel).startsWith('freshness-')) continue;
+    const text = readFileSync(join(wiki, rel), 'utf8').replace(/```[\s\S]*?```/g, '').replace(/`[^`\n]*`/g, '');
+    for (const m of text.matchAll(/\[\[\s*(_COMMUNITY_[^\]|#]+)/g)) linkedCache.add(nameKey(m[1].trim()));
+  }
+  return linkedCache;
+}
+
+// nameKey of every name a live community of the OTHER graphs answers to: every
+// mirror, and the wiki concept graph. Another graph's split stub does not count:
+// it can go any night, and the link would die with it. Not cached: a default run
+// rewrites the stubs as it goes.
+function namesElsewhere(repo) {
+  const out = new Set();
+  const root = join(VAULT, 'graphify');
+  for (const other of [...(existsSync(root) ? readdirSync(root) : []), 'graphify-out']) {
+    const dir = join(targetFor(other).dir, 'communities');
+    if (other === repo || !existsSync(dir)) continue;
+    for (const f of readdirSync(dir)) {
+      if (!f.endsWith('.md')) continue;
+      const text = readFileSync(join(dir, f), 'utf8').replace(/\r\n/g, '\n');
+      if (/^split_members:/m.test(text)) continue;
+      for (const n of [f.slice(0, -'.md'.length), ...fileAliases(text)]) out.add(nameKey(n));
+    }
+  }
+  return out;
 }
 
 const argNames = process.argv.slice(2);
@@ -124,12 +165,21 @@ for (const name of names) {
       const text = readFileSync(join(outDir, f), 'utf8').replace(/\r\n/g, '\n');
       const fmMatch = text.match(/^---\n([\s\S]*?)\n---/);
       if (!fmMatch) continue;
+      // Entries are written with JSON.stringify; read any other way, an escaped
+      // one would gain a backslash each time split_members is written back.
+      const unquote = (s) => {
+        try {
+          return String(JSON.parse(s));
+        } catch {
+          return s.replace(/^"|"$/g, '');
+        }
+      };
       const listOf = (key) => {
         const m = fmMatch[1].match(new RegExp(`^${key}:\\s*\\n((?:[ \\t]*-[ \\t]*.*\\n?)+)`, 'm'));
-        return m ? [...m[1].matchAll(/^[ \t]*-[ \t]*(.*)$/gm)].map((x) => x[1].trim().replace(/^"|"$/g, '')) : [];
+        return m ? [...m[1].matchAll(/^[ \t]*-[ \t]*(.*)$/gm)].map((x) => unquote(x[1].trim())) : [];
       };
       const label = text.match(/^# (.+)$/m)?.[1]?.trim();
-      prior.set(f.replace(/\.md$/, ''), { label, members: new Set(listOf('members')), aliases: fileAliases(text) });
+      prior.set(f.replace(/\.md$/, ''), { label, members: new Set(listOf('members')), split: new Set(listOf('split_members')), aliases: fileAliases(text) });
     }
   }
 
@@ -269,17 +319,17 @@ for (const name of names) {
     s.delete(fileBase);
     return [...s];
   };
-  const fmBlock = (ids, nodeCount, aliases, memberKeys = []) =>
+  const fmBlock = (ids, nodeCount, aliases, memberKeys = [], memberField = 'members') =>
     [
       '---', 'generated: true', 'generator: bin/build-community-notes.mjs',
       `repo: ${name}`, `community_ids: [${ids.join(', ')}]`, `node_count: ${nodeCount}`,
       ...(aliases.length ? ['aliases:', ...aliases.map((a) => `  - ${JSON.stringify(a)}`)] : []),
-      ...(memberKeys.length ? ['members:', ...memberKeys.map((m) => `  - ${JSON.stringify(m)}`)] : []),
+      ...(memberKeys.length ? [`${memberField}:`, ...memberKeys.map((m) => `  - ${JSON.stringify(m)}`)] : []),
       '---',
     ].join('\n');
   const baseByName = new Map(); // rawName -> fileBase actually written
   const render = (rawName, fm, bodyMid) => `${fm}\n\n# ${rawName}\n${bodyMid}\nSee [[${backlink}]] for the full graph picture.\n`;
-  const rich = new Map(); // fileBase -> { members, restub(extraAliases) } — step 4's targets
+  const rich = new Map(); // fileBase -> { rawName, members, restub(extraAliases) } — step 4's targets
   const writeStub = (rawName, fileBase, fm, bodyMid) => {
     stubs.set(`${fileBase}.md`, render(rawName, fm, bodyMid));
     baseByName.set(rawName, fileBase);
@@ -333,6 +383,7 @@ ${topFiles.map(([f, c]) => `- \`${f}\` (${c} nodes)`).join('\n') || '- (no file-
 `;
     writeStub(rawName, fileBase, fm, mid);
     rich.set(fileBase, {
+      rawName,
       members: memberSets.get(rawName),
       restub: (extra) =>
         stubs.set(`${fileBase}.md`, render(rawName, fmBlock(ids.map((i) => i.id), nodes.length, [...aliases, ...extra], memberKeys), mid)),
@@ -399,28 +450,36 @@ and rebuild.
   //    such name rides as an alias on the rich stub holding most of that prior
   //    stub's members, by containment (|old ∩ new| / |old| >= 0.5): an 8-member
   //    cluster absorbed into a 132-member one is Jaccard ~0.06 but plainly the
-  //    same code. No majority, no alias. Forwarded names are themselves prior
+  //    same code. No majority, no alias: step 5. Forwarded names are themselves prior
   //    aliases next run, so they carry forward until a live name reclaims them.
   //    ponytail: aliases only accumulate; under nightly re-clustering a stub
   //    gains one per name that dies over its members, with no expiry. Prune by
   //    age (or drop names no wiki note links) if alias lists get unwieldy.
+  //    A file-shaped name (`x.dto`) is only worth an alias when a note links it
+  //    (INNOV-524); a `Community N` placeholder never is, its number is reused.
   const liveKeys = new Set([...resolvable].map(nameKey));
   const forwarded = new Map(); // fileBase -> [alias]
+  const splits = []; // [{ dying, old, heirs }] — no majority, for step 5
   for (const base of [...prior.keys()].sort()) {
     const p = prior.get(base);
-    if (!p.members.size) continue;
-    const dying = [base, ...p.aliases].filter(
-      (a) => a.startsWith('_COMMUNITY_') && isNamedLabel(a.slice('_COMMUNITY_'.length)) && !liveKeys.has(nameKey(a))
-    );
+    const old = p.members.size ? p.members : p.split;
+    if (!old.size) continue;
+    const dying = [base, ...p.aliases].filter((a) => {
+      const label = a.slice('_COMMUNITY_'.length);
+      return a.startsWith('_COMMUNITY_') && !GENERIC_LABEL.test(label) && !liveKeys.has(nameKey(a)) &&
+        (isNamedLabel(label) || linkedNames().has(nameKey(a)));
+    });
     if (!dying.length) continue;
-    let best = null; // first stub in report order wins a tie
-    for (const [fileBase, r] of rich) {
-      let hit = 0;
-      for (const x of p.members) if (r.members.has(x)) hit++;
-      const c = hit / p.members.size;
-      if (c >= 0.5 && (!best || c > best.c)) best = { fileBase, c };
-    }
+    const heirs = [...rich] // most old members first; report order breaks a tie
+      .map(([fileBase, r]) => ({ fileBase, rawName: r.rawName, hit: [...old].filter((x) => r.members.has(x)).length }))
+      .filter((h) => h.hit)
+      .sort((a, b) => b.hit - a.hit);
+    const best = heirs[0];
     if (!best) continue;
+    if (best.hit / old.size < 0.5) {
+      splits.push({ dying, old, heirs });
+      continue;
+    }
     if (!forwarded.has(best.fileBase)) forwarded.set(best.fileBase, []);
     for (const a of dying) {
       if (liveKeys.has(nameKey(a))) continue; // a prior stub's own duplicate spelling
@@ -429,6 +488,43 @@ and rebuild.
     }
   }
   for (const [fileBase, extra] of forwarded) rich.get(fileBase).restub(extra.sort());
+
+  // 5) split stubs (INNOV-524): a name a wiki note links, whose community broke up
+  //    with no majority, keeps a stub that says where the members went. The stub
+  //    is its own prior next run, so it is refreshed while the link exists, turns
+  //    into an alias if one community regathers the members, and is pruned once
+  //    nothing links it. Skipped when the name is live in another graph: the
+  //    link resolves there, and [[links]] go by basename across the whole vault.
+  let split = 0;
+  let elsewhere;
+  for (const { dying, old, heirs } of splits) {
+    const byFile = new Map(); // nameKey(fileBase) -> { fileBase, names }
+    for (const a of dying) {
+      if (liveKeys.has(nameKey(a)) || !linkedNames().has(nameKey(a))) continue;
+      elsewhere ??= namesElsewhere(name);
+      if (elsewhere.has(nameKey(a))) continue;
+      const fileBase = `_COMMUNITY_${safeName(a.slice('_COMMUNITY_'.length))}`;
+      const k = nameKey(fileBase);
+      if (liveKeys.has(k)) continue; // the folded filename is a live community's
+      if (!byFile.has(k)) byFile.set(k, { fileBase, names: [] });
+      byFile.get(k).names.push(a);
+    }
+    for (const { fileBase, names: answers } of byFile.values()) {
+      const fm = fmBlock([], 0, answers.filter((a) => a !== fileBase), [...old].sort(), 'split_members');
+      const body = `
+> Auto-generated split stub (${name}). This community no longer exists: a graph
+> rebuild split it, and no single community holds half of its ${old.size} members.
+> Kept while a wiki note links here. Link a successor instead where one fits.
+
+## Split into
+${heirs.slice(0, 3).map((h) => `- [[${h.fileBase}|${h.rawName}]] — ${h.hit} of ${old.size} members`).join('\n')}
+`;
+      stubs.set(`${fileBase}.md`, render(`${fileBase.slice('_COMMUNITY_'.length)} (split)`, fm, body));
+      for (const a of [fileBase, ...answers]) liveKeys.add(nameKey(a));
+      written++;
+      split++;
+    }
+  }
 
   // Prune first: on a case-insensitive filesystem a case-only rename would
   // otherwise write into the old file and then delete it. Then write only what
@@ -444,6 +540,6 @@ and rebuild.
 
   console.log(
     `${name}: ${written} community notes (${byName.size} detailed + ${minimal} link-only` +
-      (disamb ? ` + ${disamb} disambiguation` : '') + ')'
+      (disamb ? ` + ${disamb} disambiguation` : '') + (split ? ` + ${split} split` : '') + ')'
   );
 }
