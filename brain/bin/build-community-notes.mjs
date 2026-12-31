@@ -83,14 +83,13 @@ function linkedNames() {
   return linkedCache;
 }
 
-// nameKey of every name the stubs of the OTHER mirrors answer to. Not cached: a
-// default run rewrites those mirrors as it goes.
+// nameKey of every name the stubs of the OTHER graphs answer to: every mirror,
+// and the wiki concept graph. Not cached: a default run rewrites them as it goes.
 function namesElsewhere(repo) {
   const out = new Set();
   const root = join(VAULT, 'graphify');
-  if (!existsSync(root)) return out;
-  for (const other of readdirSync(root)) {
-    const dir = join(root, other, 'communities');
+  for (const other of [...(existsSync(root) ? readdirSync(root) : []), 'graphify-out']) {
+    const dir = join(targetFor(other).dir, 'communities');
     if (other === repo || !existsSync(dir)) continue;
     for (const f of readdirSync(dir)) {
       if (!f.endsWith('.md')) continue;
@@ -491,7 +490,7 @@ and rebuild.
   //    with no majority, keeps a stub that says where the members went. The stub
   //    is its own prior next run, so it is refreshed while the link exists, turns
   //    into an alias if one community regathers the members, and is pruned once
-  //    nothing links it. Skipped when another mirror answers to the name: the
+  //    nothing links it. Skipped when another graph answers to the name: the
   //    link resolves there, and [[links]] go by basename across the whole vault.
   let split = 0;
   let elsewhere;

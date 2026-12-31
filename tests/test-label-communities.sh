@@ -2181,14 +2181,17 @@ assert_grep "split/linked-alias-gets-a-stub" '"_COMMUNITY_ADR: Tabs"' "$cdir/_CO
 assert_eq "split/linked-alias-resolves" "" "$(dead_links "$box")"
 assert_eq "split/unlinked-names-get-none" "0" "$(ls "$cdir" | grep -c 'Big Cluster\|Unlinked Alias')"
 
-# The name is live in another mirror: the link resolves there, and a second file
-# by that name would make it ambiguous (INNOV-519 refuses shared names).
-box="$(mktemp -d "$TMPROOT/boxXXXXXX")"
-write_split_mirror "$box"
-mkdir -p "$box/vault/graphify/other/communities"
-printf -- '---\naliases:\n  - "%s"\nmembers:\n  - "q"\n---\n\n# Q\n' "$SPLIT_OLD" >"$box/vault/graphify/other/communities/_COMMUNITY_Q.md"
-run_stubs "$box" >/dev/null
-assert_eq "split/live-in-another-mirror-no-stub" "0" "$(ls "$box/vault/graphify/demo/communities" | grep -c 'Big Cluster')"
+# The name is live in another mirror, or in the wiki's own graph: the link
+# resolves there, and a second file by that name would make it ambiguous
+# (INNOV-519 refuses shared names).
+for other in graphify/other graphify-out; do
+  box="$(mktemp -d "$TMPROOT/boxXXXXXX")"
+  write_split_mirror "$box"
+  mkdir -p "$box/vault/$other/communities"
+  printf -- '---\naliases:\n  - "%s"\nmembers:\n  - "q"\n---\n\n# Q\n' "$SPLIT_OLD" >"$box/vault/$other/communities/_COMMUNITY_Q.md"
+  run_stubs "$box" >/dev/null
+  assert_eq "split/live-in-$other-no-stub" "0" "$(ls "$box/vault/graphify/demo/communities" | grep -c 'Big Cluster')"
+done
 
 # The old members regroup: the name becomes an alias of the one holding them.
 box="$(mktemp -d "$TMPROOT/boxXXXXXX")"
