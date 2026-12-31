@@ -46,6 +46,7 @@ fresh_vault() { # rebuilds $VAULT, so every case starts from the same notes
   printf -- '---\nid: code\nlast_verified: 2020-01-01\nsource: code/x.ts\n---\n# C\n' >"$VAULT/wiki/code.md"
   printf -- '---\nid: noclone\nlast_verified: 2020-01-01\nsource: gone-repo/a.ts\n---\n# N\n' >"$VAULT/wiki/noclone.md"
   printf -- '---\nid: broken\nlast_verified: 2020-01-01\nsource: code/y.ts; graphify/z.ts\n---\n# B\n' >"$VAULT/wiki/broken.md"
+  printf -- '---\nid: bare\nlast_verified: 2020-01-01\nsource: README.md\n---\n# R\n' >"$VAULT/wiki/bare.md"; echo r >"$VAULT/README.md"
   printf -- '---\nid: old\nlast_verified: 2020-01-01\nstatus: superseded\n---\n# O\n' >"$VAULT/wiki/old.md"
   printf -- '---\nid: d\nlast_verified: 2020-01-01\n---\n# D\n' >"$VAULT/wiki/_drafts/d.md"
   printf -- '---\nid: cur\nlast_verified: 2020-01-01\nstatus: current  # c\n---\n# Cur\n' >"$VAULT/wiki/cur.md"
@@ -97,6 +98,7 @@ fresh_vault
 refused code-checkable 'code can check' "$(yes_line wiki/code.md)" --by octocat
 refused no-checkout 'no-checkout' "$(yes_line wiki/noclone.md)" --by octocat
 refused broken-source 'source needs a repair' "$(yes_line wiki/broken.md)" --by octocat
+refused bare-file-name 'no-repo' "$(yes_line wiki/bare.md)" --by octocat
 refused status-marked 'status: superseded' "$(yes_line wiki/old.md)" --by octocat
 refused draft 'draft' "$(yes_line wiki/_drafts/d.md)" --by octocat
 refused path-escape 'note path' "$(yes_line wiki/../brain.md)" --by octocat

@@ -546,7 +546,7 @@ un() { # un <name> <last_verified> <extra frontmatter lines, \r\n-terminated>
 }
 un url "$D200" 'source: https://example.com/a\r\n'
 un none "$D200" ''
-un prose "$D200" 'source: decided in a meeting\r\n'
+un prose "$D200" 'source: code review with the team\r\n'
 un untracked "$D200" 'source: ~/x/y.js\r\nsource_untracked: true\r\n'
 un untracked-bare "$D200" 'source_untracked: true\r\n'
 un url-young "$D100" 'source: https://example.com/a\r\n'
@@ -557,17 +557,23 @@ un code-long "$D100" 'source: code/x.ts\r\nrecheck_days: 365\r\n'
 un mixed "$D100" 'source: https://example.com/a; code/x.ts\r\n'
 un noclone "$D100" 'source: gone-repo/a.ts\r\n'
 un noclone-url "$D100" 'source: https://example.com/a; gone-repo/a.ts\r\n'
+# A bare file name is a file somebody can read, only without its repo; a bare domain is not.
+echo r >"$VAULT/Makefile"
+un bare-file "$D100" 'source: README.md#setup (intro)\r\n'
+un bare-line "$D100" 'source: decided in a meeting; utils.ts:42\r\n'
+un bare-noext "$D100" 'source: Makefile\r\n'
+un bare-domain "$D200" 'source: example.com\r\n'
 ( cd "$BOX" && BRAIN_ROOT="$VAULT" node "$FRESH" --json ) >"$BOX/out.json" 2>/dev/null
 ( cd "$BOX" && BRAIN_ROOT="$VAULT" node "$FRESH" --stdout ) >"$BOX/out.md" 2>/dev/null
 got="$(node -e 'const a=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).filter(f=>f.kind==="stale-uncheckable");
   process.stdout.write(a.map(f=>f.note.slice(5,-3)+":"+f.subtype+":"+f.interval).sort().join(" "))' "$BOX/out.json")"
-want='none:anchor-missing:180 prose:anchor-missing:180 untracked-bare:anchor-untracked:180 untracked:anchor-untracked:180 url-bad:anchor-unverifiable:180 url-short:anchor-unverifiable:90 url:anchor-unverifiable:180'
+want='bare-domain:anchor-missing:180 none:anchor-missing:180 prose:anchor-missing:180 untracked-bare:anchor-untracked:180 untracked:anchor-untracked:180 url-bad:anchor-unverifiable:180 url-short:anchor-unverifiable:90 url:anchor-unverifiable:180'
 if [[ "$got" == "$want" ]]; then pass "uncheckable/kind-subtype-interval"; else fail "uncheckable/kind-subtype-interval" "want [$want]" "got  [$got]"; fi
 got="$(node -e 'const a=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).filter(f=>f.kind==="stale");
   process.stdout.write(a.map(f=>f.note.slice(5,-3)+":"+f.check).sort().join(" "))' "$BOX/out.json")"
-want='code-long:code mixed:code noclone-url:fix noclone:fix'
+want='bare-file:fix bare-line:fix bare-noext:fix code-long:code mixed:code noclone-url:fix noclone:fix'
 if [[ "$got" == "$want" ]]; then pass "uncheckable/code-clock-unchanged"; else fail "uncheckable/code-clock-unchanged" "want [$want]" "got  [$got]"; fi
-if grep -qF '(7)' <(grep '^## Stale notes code cannot check' "$BOX/out.md") && grep -qF 'Stale notes (last_verified > 45d) (4)' "$BOX/out.md"; then
+if grep -qF '(8)' <(grep '^## Stale notes code cannot check' "$BOX/out.md") && grep -qF 'Stale notes (last_verified > 45d) (7)' "$BOX/out.md"; then
   pass "uncheckable/markdown-separate-counts"
 else
   fail "uncheckable/markdown-separate-counts" "got: [$(grep '^## Stale' "$BOX/out.md")]"
