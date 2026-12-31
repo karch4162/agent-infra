@@ -12,6 +12,8 @@
 #   - old members concentrated in two stubs relink to both when nothing is cited
 #   - a community with no surviving member and no cited file in a graph is
 #     removed; the note citing a file in the graph keeps it (none)
+#   - a split stub (`split_members:`, INNOV-524) is never a successor, by resolve or
+#     by apply; once it is gone itself, its old members still find the successor
 #   - guards: a name two mirrors share, an old name with history in two mirrors,
 #     a link followed by a parenthesised note, a split link outside the Code: line
 #   - apply edits only the Code: line (found: the link text), keeps CRLF, does
@@ -61,6 +63,10 @@ stub() { # stub <dir> <name> <crlf:0|1> <ids> <alias-or-empty> <member>...
   for m in "$@"; do body="${body}  - \"${m}\"${nl}"; done
   printf -- "${body}---${nl}${nl}# ${name}${nl}" >"$dir/_COMMUNITY_${name}.md"
 }
+split_stub() { # split_stub <name> <crlf:0|1> <member>...  (what build-community-notes.mjs step 5 writes)
+  stub "$C" "$1" "$2" '' '' "${@:3}"
+  sed -i 's/^members:/split_members:/' "$C/_COMMUNITY_$1.md"
+}
 note() { # note <name> <crlf:0|1> <source-or-empty> <body-line> <code-line-or-empty>
   local nl='\n' src=''
   [[ "$2" == 1 ]] && nl='\r\n'
@@ -83,10 +89,12 @@ stub "$C" 'Split Conc' 0 7 '' k1 k2 k3 k4 k5 k6 k7 k8 k9 k10
 stub "$C" 'Gone' 0 8 '' g1 g2 g3
 stub "$C" 'Twin Old' 0 9 '' t1 t2 t3 t4
 stub "$C" 'Both Old' 0 10 '' o1 o2
+split_stub 'Was Split' 1 b1 b2 b3 b4
 stub "$VAULT/graphify/r2/communities" 'Both Old' 0 10 '' o1 o2
 
 note relabel 1 '' 'Relabelled.' "Code: [[_COMMUNITY_Old & Co's Name|the old one]] · [[_COMMUNITY_Part One]]"
 note rename 0 '' 'Renamed.' 'Code: [[_COMMUNITY_Renamed Stub]]'
+note wassplit 0 '' 'Linked a split stub.' 'Code: [[_COMMUNITY_Was Split]]'
 note alias 0 '' 'Alias only.' 'Code: [[_COMMUNITY_Alias Only]]'
 note reused 0 '' 'Members drift while the name lives.' 'Code: [[_COMMUNITY_Reused]]'
 note twice 0 '' 'Name dies, comes back for other code, dies again.' 'Code: [[_COMMUNITY_Twice]]'
@@ -117,6 +125,7 @@ stub "$C" 'Reused' 0 4 '' e1 e2 e3 e4
 stub "$C" 'D Home' 0 24 '' d1 d2 d3
 stub "$C" 'E Home' 0 25 '' e1 e2 e3
 stub "$C" 'Half Heir' 0 26 '' h1 h2
+split_stub 'Half Shell' 1 h1 h2 h3 h4 # read as live, it would be Half's one successor
 stub "$C" 'Part One' 0 11 '' s1 s2 s3
 stub "$C" 'Part Two' 0 12 '' s4 s5
 stub "$C" 'Stranger' 0 13 '' x1
@@ -161,6 +170,8 @@ ALL="$(cat "$TMPROOT/v.txt")"
 check "tier1/relabel-special-chars" "$(has "relabel|_COMMUNITY_Old & Co's Name|found|_COMMUNITY_New Name|1|")" "$ALL"
 check "tier1/git-rename-still-found" "$(has 'rename|_COMMUNITY_Renamed Stub|found|_COMMUNITY_Renamed New|1|')" "$ALL"
 check "tier1/alias-only-name" "$(has 'alias|_COMMUNITY_Alias Only|found|_COMMUNITY_Alias Heir|1|')" "$ALL"
+check "tier1/old-split-stub-finds-successor" "$(has 'wassplit|_COMMUNITY_Was Split|found|_COMMUNITY_Renamed New|1|')" "$ALL"
+check "guard/split-stub-is-never-a-successor" "$(! grep -q 'Half Shell' "$TMPROOT/v.jsonl"; echo $?)" "$(grep 'Half Shell' "$TMPROOT/v.jsonl")"
 check "tier1/found-outside-code-line" "$(has 'bodyfound|_COMMUNITY_Renamed Stub|found|_COMMUNITY_Renamed New|1|')" "$ALL"
 check "tier1/versions-disagree-none" "$([[ "$(has 'twice|_COMMUNITY_Twice|none||')" == 0 ]] && grep -F 'twice|' "$TMPROOT/v.txt" | grep -q 'different communities'; echo $?)" "$ALL"
 # Negative control: the same two member sets on a name that never died in between
@@ -199,6 +210,10 @@ echo '{"note":"wiki/a/twin.md","kind":"dead-link","target":"_COMMUNITY_Twin Old"
 BRAIN_ROOT="$VAULT" node "$RCL" apply "$TMPROOT/twin.jsonl" >"$TMPROOT/bad.txt" 2>&1; rc=$?
 check "apply/refuses-name-two-mirrors-share" "$([[ $rc -ne 0 ]] && sums | cmp -s - "$TMPROOT/before.sum"; echo $?)" "rc=$rc out: [$(cat "$TMPROOT/bad.txt")]"
 
+echo '{"note":"wiki/a/half.md","kind":"dead-link","target":"_COMMUNITY_Half","verdict":"found","replacement":"_COMMUNITY_Half Shell","reason":"forced"}' >"$TMPROOT/shell.jsonl"
+BRAIN_ROOT="$VAULT" node "$RCL" apply "$TMPROOT/shell.jsonl" >"$TMPROOT/bad.txt" 2>&1; rc=$?
+check "apply/refuses-split-stub" "$([[ $rc -ne 0 ]] && grep -q 'is a split stub' "$TMPROOT/bad.txt" && sums | cmp -s - "$TMPROOT/before.sum"; echo $?)" "rc=$rc out: [$(cat "$TMPROOT/bad.txt")]"
+
 BRAIN_ROOT="$VAULT" node "$RCL" apply "$TMPROOT/v.jsonl" >"$TMPROOT/apply.txt" 2>&1; rc=$?
 check "apply/runs" "$([[ $rc -eq 0 ]] && grep -q '^APPLIED ' "$TMPROOT/apply.txt"; echo $?)" "rc=$rc out: [$(cat "$TMPROOT/apply.txt")]"
 line() { grep -F -- "$2" "$VAULT/wiki/a/$1.md" | tr -d '\r'; } # line <note> <needle>
@@ -221,7 +236,7 @@ check "apply/crlf-kept" "$(crlf_ok relabel && crlf_ok split && crlf_ok gonesole;
 check "apply/lf-note-gains-no-cr" "$([[ "$(crs rename)" == 0 && "$(crs conc)" == 0 ]]; echo $?)" "rename.md: $(crs rename) CR"
 # Nothing but the one line changes: every touched note is a 1-line diff, and no other file moved.
 vgit diff --numstat >"$TMPROOT/numstat.txt" 2>/dev/null
-check "apply/one-line-per-note" "$([[ "$(grep -c '' "$TMPROOT/numstat.txt")" == 10 && "$(grep -vc '^1	1	wiki/a/' "$TMPROOT/numstat.txt")" == 0 ]]; echo $?)" "numstat: [$(cat "$TMPROOT/numstat.txt")]"
+check "apply/one-line-per-note" "$([[ "$(grep -c '' "$TMPROOT/numstat.txt")" == 11 && "$(grep -vc '^1	1	wiki/a/' "$TMPROOT/numstat.txt")" == 0 ]]; echo $?)" "numstat: [$(cat "$TMPROOT/numstat.txt")]"
 
 # --- the verdicts are what verify-findings.mjs record takes --------------------
 BRAIN_ROOT="$VAULT" node "$FRESH" --json >"$TMPROOT/scan2.json" 2>/dev/null

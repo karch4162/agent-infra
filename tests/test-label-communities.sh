@@ -2082,6 +2082,142 @@ run_label "$box" --reconcile demo >/dev/null
 assert_grep "cruft/live-orphan-demoted-to-derived" '### Community 6 - "s"' "$dir/demo-GRAPH_REPORT.md" \
   "report: [$(cat "$dir/demo-GRAPH_REPORT.md")]"
 
+# ================================================================= PART O ===
+# INNOV-524 — a linked community that splits with no majority leaves a link-only
+# "split into" stub under its old name, listing the top 3 successors. It stays
+# while a wiki note links it, and is never read as a live community.
+
+echo "--- O. split communities keep linked names alive (INNOV-524) ---"
+
+SPLIT_OLD='_COMMUNITY_Big Cluster'
+write_split_report() { # dir name...  (communities 1..n)
+  local dir="$1" i=0 n
+  shift
+  {
+    printf '# R\n\n## Communities\n'
+    for n in "$@"; do i=$((i + 1)); printf '### Community %d - "%s"\nNodes (1): x\n\n' "$i" "$n"; done
+  } >"$dir/demo-GRAPH_REPORT.md"
+}
+# 100 old members land 40/35/25 in three communities; a fourth holds none.
+write_split_mirror() { # box [crlf]
+  local box="$1" dir="$1/vault/graphify/demo"
+  mkdir -p "$dir/communities" "$box/vault/wiki"
+  printf '{"nodes":[%s,%s,%s,%s],"links":[]}\n' "$(seq_nodes 25 c 1 src/c.ts)" "$(seq_nodes 40 a 2 src/a.ts)" \
+    "$(seq_nodes 35 b 3 src/b.ts)" "$(seq_nodes 9 z 4 src/z.ts)" >"$dir/graph.json"
+  write_split_report "$dir" "Part C" "Part A" "Part B" "Bystander"
+  # One member needs JSON escaping: read back wrong, it would grow every night.
+  write_prior_stub "$box" "$SPLIT_OLD" "Big Cluster" 'say \"hi\"' \
+    $(seq_list 40 a | tr -d ,) $(seq_list 35 b | tr -d ,) $(seq_list 24 c | tr -d ,)
+  crlf_if "$dir/communities/$SPLIT_OLD.md" "${2:-}"
+  printf 'Code: [[%s|the cluster]]\n' "$SPLIT_OLD" >"$box/vault/wiki/split-note.md"
+  crlf_if "$box/vault/wiki/split-note.md" "${2:-}"
+}
+
+run_split_suite() { # tag [crlf]
+  local tag="$1" box dir f
+  box="$(mktemp -d "$TMPROOT/boxXXXXXX")"
+  write_split_mirror "$box" "${2:-}"
+  dir="$box/vault/graphify/demo"
+  f="$dir/communities/$SPLIT_OLD.md"
+  assert_eq "split-$tag/stubs-exit-0" "0" "$(run_stubs "$box")" "stderr: [$(cat "$box/stubs.err")]"
+  assert_eq "split-$tag/top-3-successors-with-counts" \
+    "- [[_COMMUNITY_Part A|Part A]] — 40 of 100 members
+- [[_COMMUNITY_Part B|Part B]] — 35 of 100 members
+- [[_COMMUNITY_Part C|Part C]] — 24 of 100 members" "$(grep '^- \[\[' "$f" 2>/dev/null)" "stub: [$(cat "$f" 2>/dev/null)]"
+  assert_eq "split-$tag/not-a-live-community" "0" "$(grep -cE '^members:|^community_ids: \[[0-9]' "$f")"
+  assert_eq "split-$tag/freshness-no-dead-link" "" "$(dead_links "$box")"
+  # Night 2, same graph: kept, byte for byte.
+  local s
+  for s in "$dir/communities/"*.md; do crlf_if "$s" "${2:-}"; done
+  cp -r "$dir/communities" "$box/stubs.before"
+  run_stubs "$box" >/dev/null
+  assert_eq "split-$tag/rerun-byte-identical" "" "$(diff -r "$box/stubs.before" "$dir/communities" 2>&1)"
+  # Night 3: Part A itself breaks up. The successors follow the old members.
+  printf '{"nodes":[%s,%s,%s],"links":[]}\n' "$(seq_nodes 25 c 1 src/c.ts)" "$(seq_nodes 10 a 2 src/a.ts)" \
+    "$(seq_nodes 35 b 3 src/b.ts)" >"$dir/graph.json"
+  write_split_report "$dir" "Part C" "Part A" "Part B"
+  run_stubs "$box" >/dev/null
+  assert_eq "split-$tag/successors-refreshed" "Part B 35,Part C 24,Part A 10," \
+    "$(sed -n 's/^- \[\[.*|\(.*\)\]\] — \([0-9]*\) of 100 members.*/\1 \2/p' "$f" | tr '\n' ',')" "stub: [$(cat "$f" 2>/dev/null)]"
+  # A live community takes the name: the stub is that community's.
+  write_split_report "$dir" "Part C" "Part A" "Big Cluster"
+  cp -r "$box/vault" "$box/vault.split"
+  run_stubs "$box" >/dev/null
+  assert_not_grep "split-$tag/live-name-replaces-stub" 'split_members' "$f"
+  assert_eq "split-$tag/live-name-resolves" "" "$(dead_links "$box")"
+  # Nothing links it any more: removed.
+  rm -rf "$box/vault"
+  mv "$box/vault.split" "$box/vault"
+  write_split_report "$dir" "Part C" "Part A" "Part B"
+  printf 'no link, only `[[%s]]` as code\n' "$SPLIT_OLD" >"$box/vault/wiki/split-note.md"
+  run_stubs "$box" >/dev/null
+  assert_eq "split-$tag/unlinked-stub-removed" "gone" "$([[ -f "$f" ]] && echo there || echo gone)"
+}
+run_split_suite lf
+run_split_suite crlf crlf
+
+# Negative controls: no wiki link, or no surviving member, writes no stub.
+box="$(mktemp -d "$TMPROOT/boxXXXXXX")"
+write_split_mirror "$box"
+rm "$box/vault/wiki/split-note.md"
+run_stubs "$box" >/dev/null
+assert_eq "split/no-link-no-stub" "0" "$(cat "$box/vault/graphify/demo/communities/"*.md | grep -c 'Big Cluster')"
+box="$(mktemp -d "$TMPROOT/boxXXXXXX")"
+write_split_mirror "$box"
+printf '{"nodes":[%s],"links":[]}\n' "$(seq_nodes 9 z 4 src/z.ts)" >"$box/vault/graphify/demo/graph.json"
+run_stubs "$box" >/dev/null
+assert_eq "split/no-survivor-no-stub" "0" "$(cat "$box/vault/graphify/demo/communities/"*.md | grep -c 'Big Cluster')"
+assert_ne "split/no-survivor-link-is-dead" "" "$(dead_links "$box")"
+
+# A linked alias of the split stub gets its own stub; a name Windows cannot
+# store is folded in the filename and answered by an alias.
+box="$(mktemp -d "$TMPROOT/boxXXXXXX")"
+write_split_mirror "$box"
+cdir="$box/vault/graphify/demo/communities"
+sed -i 's/^members:/aliases:\n  - "_COMMUNITY_ADR: Tabs"\n  - "_COMMUNITY_Unlinked Alias"\nmembers:/' "$cdir/$SPLIT_OLD.md"
+printf 'See [[_COMMUNITY_ADR: Tabs]].\n' >"$box/vault/wiki/split-note.md"
+run_stubs "$box" >/dev/null
+assert_grep "split/linked-alias-gets-a-stub" '"_COMMUNITY_ADR: Tabs"' "$cdir/_COMMUNITY_ADR- Tabs.md" "dir: [$(ls "$cdir" | tr '\n' ' ')]"
+assert_eq "split/linked-alias-resolves" "" "$(dead_links "$box")"
+assert_eq "split/unlinked-names-get-none" "0" "$(ls "$cdir" | grep -c 'Big Cluster\|Unlinked Alias')"
+
+# The name is live in another mirror: the link resolves there, and a second file
+# by that name would make it ambiguous (INNOV-519 refuses shared names).
+box="$(mktemp -d "$TMPROOT/boxXXXXXX")"
+write_split_mirror "$box"
+mkdir -p "$box/vault/graphify/other/communities"
+printf -- '---\naliases:\n  - "%s"\nmembers:\n  - "q"\n---\n\n# Q\n' "$SPLIT_OLD" >"$box/vault/graphify/other/communities/_COMMUNITY_Q.md"
+run_stubs "$box" >/dev/null
+assert_eq "split/live-in-another-mirror-no-stub" "0" "$(ls "$box/vault/graphify/demo/communities" | grep -c 'Big Cluster')"
+
+# The old members regroup: the name becomes an alias of the one holding them.
+box="$(mktemp -d "$TMPROOT/boxXXXXXX")"
+write_split_mirror "$box"
+dir="$box/vault/graphify/demo"
+run_stubs "$box" >/dev/null
+printf '{"nodes":[%s,%s,%s],"links":[]}\n' "$(seq_nodes 40 a 1 src/a.ts)" "$(seq_nodes 35 b 1 src/b.ts)" "$(seq_nodes 90 y 1 src/y.ts)" >"$dir/graph.json"
+write_split_report "$dir" "Regrouped"
+run_stubs "$box" >/dev/null
+assert_grep "split/regrouped-becomes-alias" "\"$SPLIT_OLD\"" "$dir/communities/_COMMUNITY_Regrouped.md"
+assert_eq "split/regrouped-stub-gone" "gone" "$([[ -f "$dir/communities/$SPLIT_OLD.md" ]] && echo there || echo gone)"
+
+# Why 22 majority names still died: a file-shaped name (`x.dto`) was never
+# forwarded. It is now when a note links it; unlinked it is still left out, and
+# so is a `Community N` placeholder.
+for want in 1 0; do
+  box="$(mktemp -d "$TMPROOT/boxXXXXXX")"
+  dir="$box/vault/graphify/demo"
+  mkdir -p "$dir/communities" "$box/vault/wiki"
+  printf '{"nodes":[%s,%s],"links":[]}\n' "$(seq_nodes 4 m 1 src/m.ts)" "$(seq_nodes 20 n 1 src/n.ts)" >"$dir/graph.json"
+  write_split_report "$dir" "Home"
+  write_prior_stub "$box" "_COMMUNITY_discount-mappings.dto" "discount-mappings.dto" m1 m2 m3 m4
+  write_prior_stub "$box" "_COMMUNITY_Community 9" "Community 9" m1 m2 m3 m4
+  [[ "$want" == 1 ]] && printf '[[_COMMUNITY_discount-mappings.dto]] [[_COMMUNITY_Community 9]]\n' >"$box/vault/wiki/n.md"
+  run_stubs "$box" >/dev/null
+  assert_eq "file-shaped/forwarded-when-linked-$want" "$want" "$(grep -c '"_COMMUNITY_discount-mappings.dto"' "$dir/communities/_COMMUNITY_Home.md")"
+  assert_not_grep "file-shaped/placeholder-never-$want" '_COMMUNITY_Community 9' "$dir/communities/_COMMUNITY_Home.md"
+done
+
 # ================================================================= SUMMARY ==
 echo
 echo "$PASSED passed, $FAILED failed"

@@ -169,6 +169,21 @@ node_count: 5
 
 See [[GRAPH_REPORT]] for the full graph picture.
 EOF
+  # A split stub (INNOV-524) is a community that is gone: --all must not list it.
+  put "$C/_COMMUNITY_Broken Up.md" <<'EOF'
+---
+generated: true
+community_ids: []
+node_count: 0
+split_members:
+  - "Rally"
+---
+
+# Broken Up (split)
+
+## Split into
+- [[_COMMUNITY_Volleyball Domain|Volleyball Domain]] — 1 of 3 members
+EOF
   put "$C/_COMMUNITY_Overlay Only.md" <<'EOF'
 ---
 generated: true

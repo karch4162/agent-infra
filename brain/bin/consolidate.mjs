@@ -52,8 +52,9 @@ function readStubs() {
   if (!existsSync(COMMUNITIES)) return [];
   return readdirSync(COMMUNITIES)
     .filter((f) => f.endsWith('.md'))
-    .map((file) => {
-      const text = readFileSync(join(COMMUNITIES, file), 'utf8').replace(/\r\n/g, '\n');
+    .map((file) => ({ file, text: readFileSync(join(COMMUNITIES, file), 'utf8').replace(/\r\n/g, '\n') }))
+    .filter(({ text }) => !/^split_members:/m.test(text)) // a community that is gone (INNOV-524)
+    .map(({ file, text }) => {
       const base = file.replace(/\.md$/, '');
       const name = text.match(/^# (.+)$/m)?.[1].trim() ?? base.replace(/^_COMMUNITY_/, '');
       // ponytail: Top files is capped at 12 by the stub generator, so a huge

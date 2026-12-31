@@ -46,7 +46,8 @@
 //   `Code:` line only: other links, their order and trailing text stay, a
 //   replacement already on the line is not repeated, and a `Code:` line left
 //   with nothing reads `Code: none (the code this note cites is outside the
-//   graph)`. Line endings are untouched. A replacement must be a current stub.
+//   graph)`. Line endings are untouched. A replacement must be a current
+//   stub, and not a split stub (INNOV-524).
 //   Any refusal refuses the whole batch and writes nothing. Prints APPLIED (or
 //   PROPOSED with --dry-run) and `- `/`+ ` for each changed line.
 //
@@ -80,7 +81,9 @@ function stubOf(text) {
     return m ? [...m[1].matchAll(/^[ \t]+-[ \t]*(.*)$/gm)].map((x) => unquote(x[1])) : [];
   };
   const ids = (fm.match(/^community_ids:[ \t]*\[(.*)\]/m) || [])[1] || '';
-  return { aliases: list('aliases'), members: new Set(list('members')), ids: ids.split(',').map((s) => s.trim()).filter(Boolean) };
+  // `split` marks a split stub (INNOV-524): the old members of a community that is
+  // gone. Kept apart from `members`, so it never counts as holding any.
+  return { aliases: list('aliases'), members: new Set(list('members')), split: new Set(list('split_members')), ids: ids.split(',').map((s) => s.trim()).filter(Boolean) };
 }
 
 // repo -> Map(stub basename -> {aliases, members, ids}), from the working tree.
@@ -141,7 +144,8 @@ function pastVersions(vault, targets) {
     const alive = new Set(c.changes.flatMap((x) => namesOf(x, x.after).map((n) => `${x.repo}\0${n}`)));
     for (const x of c.changes) for (const name of namesOf(x, x.before)) {
       if (!targets.has(name) || alive.has(`${x.repo}\0${name}`)) continue;
-      const members = parsed.get(x.before).members;
+      const was = parsed.get(x.before);
+      const members = was.members.size ? was.members : was.split;
       const key = `${name}\0${x.repo}\0${[...members].sort().join('\n')}`;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -364,7 +368,11 @@ function dropLink(line, target) {
 function applyAll(vault, verdicts, dryRun) {
   const stubs = currentStubs(vault);
   const count = new Map();
-  for (const byName of stubs.values()) for (const name of byName.keys()) count.set(name, (count.get(name) || 0) + 1);
+  const splitStubs = new Set();
+  for (const byName of stubs.values()) for (const [name, s] of byName) {
+    count.set(name, (count.get(name) || 0) + 1);
+    if (s.split.size) splitStubs.add(name);
+  }
   const refused = [], report = [], writes = new Map();
   const byNote = new Map();
   for (const v of verdicts) {
@@ -386,6 +394,8 @@ function applyAll(vault, verdicts, dryRun) {
       if (v.verdict !== 'removed' && !(Array.isArray(to) && to.length && to.every((r) => typeof r === 'string'))) { refuse(v, 'no replacement'); continue; }
       const bad = to.find((r) => count.get(r) !== 1);
       if (bad) { refuse(v, `${bad} is not the name of exactly one current stub`); continue; }
+      const gone = to.find((r) => splitStubs.has(r));
+      if (gone) { refuse(v, `${gone} is a split stub, not a live community`); continue; }
       const at = lines.map((l, i) => (linkRe(v.target, '').test(l) ? i : -1)).filter((i) => i >= 0);
       if (!at.length) { refuse(v, 'the note no longer has this link'); continue; }
       if (v.verdict !== 'found' && !at.every((i) => isCodeLine(lines[i]))) { refuse(v, 'the link is outside the Code: line'); continue; }
