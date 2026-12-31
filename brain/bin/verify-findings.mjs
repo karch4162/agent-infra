@@ -27,6 +27,14 @@
 //   --path P (repeatable, INNOV-484) keeps only work items whose note is under
 //   folder P (`wiki/kds` and `wiki/kds/` both mean the folder; a `.md` P means that
 //   one note), before --max slices. Carried items are not filtered.
+//   Last come the HELD claims (INNOV-523): notes no subagent can check, never
+//   counted against --max, filtered by --path. `"held": {by, subtype, reason?}`:
+//   by "person" = nothing any machine could check (URL, prose, untracked), so a
+//   person answers through /brain:verify --confirm (confirm-notes.mjs); by "fix" =
+//   the source needs a repair first (broken, not cloned, unfetched, ...). The class
+//   is the scan's (`check`, from anchors.mjs noteCheck). A held note is still in the
+//   queue for record, so a repo missing on this machine cannot prune the verdict
+//   a teammate recorded.
 //   Never trim <scan.json> to an area instead: record prunes every stored verdict
 //   whose item is missing from the scan it is given, so record always takes the
 //   full, unfiltered scan.
@@ -113,9 +121,10 @@ function judgmentQueue(scan, vault) {
   const dead = scan.filter((f) => f.kind === 'dead-link' && !draft(f.note));
   const claims = new Map();
   for (const f of scan) {
-    if ((f.kind !== 'stale' && f.kind !== 'low-confidence') || draft(f.note) || marked(f.note)) continue;
+    if (!['stale', 'stale-uncheckable', 'low-confidence'].includes(f.kind) || draft(f.note) || marked(f.note)) continue;
     const c = claims.get(f.note) || { kind: 'claim', note: f.note, stale: null, low: false };
-    if (f.kind === 'stale') c.stale = { date: f.date, age: f.age }; else c.low = true;
+    if (f.kind === 'low-confidence') c.low = true; else c.stale = { date: f.date, age: f.age };
+    if (f.check === 'person' || f.check === 'fix') c.held = { by: f.check, subtype: f.subtype, reason: f.reason };
     claims.set(f.note, c);
   }
   const age = (c) => (c.stale ? c.stale.age : -1);
@@ -168,17 +177,21 @@ function main(argv) {
     const paths = argv.flatMap((a, i) => (a === '--path' && argv[i + 1] ? [argv[i + 1]] : []))
       .map((p) => (p.endsWith('.md') || p.endsWith('/') ? p : `${p}/`));
     const inPath = (note) => !paths.length || paths.some((p) => (p.endsWith('/') ? note.startsWith(p) : note === p));
-    const work = [], carried = [];
+    const work = [], carried = [], held = [];
     let counted = 0;
     const scripted = (item) => item.kind === 'dead-link' && String(item.target).startsWith('_COMMUNITY_');
     for (const item of queue) {
+      if (item.held) {
+        if (inPath(item.note)) held.push(item);
+        continue;
+      }
       const r = byKey.get(keyOf(item));
       const fresh = r && r.blob === blobOf(vault, item.note) && (now - Date.parse(r.date)) / 864e5 <= ttl &&
         (item.kind !== 'dead-link' || r.targets === targets);
       if (fresh) carried.push({ ...item, carried: { verdict: r.verdict, subtype: r.subtype, reason: r.reason, date: r.date, pr: r.pr } });
       else if (inPath(item.note) && (scripted(item) || counted++ < max)) work.push(item);
     }
-    for (const f of [...work, ...carried]) console.log(JSON.stringify(f));
+    for (const f of [...work, ...carried, ...held]) console.log(JSON.stringify(f));
     return;
   }
 

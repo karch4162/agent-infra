@@ -420,3 +420,25 @@ export function classifyAnchors(ctx, note) {
 
   return out;
 }
+
+/**
+ * How can this note's claim be re-checked (INNOV-523)? Per NOTE, not per anchor:
+ *   code   — a source resolves to a file here, so an agent can read it.
+ *   person — no machine could check any source: a PR/URL, prose, no `source:`, or
+ *            declared untracked. Only a person's answer settles it.
+ *   fix    — the source names a file this machine cannot reach (broken, wrong
+ *            repo, not cloned, unfetched rev, unknown repo, git-ignored). Repair
+ *            the anchor or the checkout first; confirming it by hand would skip
+ *            code that can be read.
+ * @returns {{check: 'code'|'person'|'fix', subtype?: string, reason?: string}}
+ *          subtype is /brain:verify's anchor-*; reason (fix only) says what to repair.
+ */
+export function noteCheck(ctx, rel, fm, anchors = classifyAnchors(ctx, { rel, source: fm.source, sourceUntracked: fm.source_untracked })) {
+  if (anchors.some((a) => a.state === 'verified')) return { check: 'code' };
+  const rot = anchors.find((a) => a.state === 'broken' || a.state === 'mismatch');
+  if (rot) return { check: 'fix', subtype: 'anchor-broken', reason: rot.state === 'broken' ? 'broken' : 'wrong-repo' };
+  const away = anchors.find((a) => a.state === 'unresolvable' && a.reason !== 'external');
+  if (away) return { check: 'fix', subtype: 'anchor-unverifiable', reason: away.reason };
+  if (/^(true|yes)$/i.test(fm.source_untracked || '')) return { check: 'person', subtype: 'anchor-untracked' };
+  return { check: 'person', subtype: anchors.length ? 'anchor-unverifiable' : 'anchor-missing' };
+}

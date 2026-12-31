@@ -38,11 +38,12 @@ check() { # check <name> <cond-exit> <detail>
 }
 
 VAULT="$TMPROOT/vault"
-mkdir -p "$VAULT/wiki"
+mkdir -p "$VAULT/wiki" "$VAULT/code"
+echo x >"$VAULT/code/x.ts"  # the anchor every note() carries: checkable by code
 FIND="$VAULT/logs/verify-findings.json"
 note() { # note <name> <crlf:0|1> <last_verified> <confidence> <body>
   local nl='\n'; [[ "$2" == 1 ]] && nl='\r\n'
-  printf -- "---${nl}id: $1${nl}tags: [x, y]${nl}last_verified: $3${nl}confidence: $4${nl}---${nl}# $1${nl}$5${nl}" >"$VAULT/wiki/$1.md"
+  printf -- "---${nl}id: $1${nl}tags: [x, y]${nl}last_verified: $3${nl}confidence: $4${nl}source: code/x.ts${nl}---${nl}# $1${nl}$5${nl}" >"$VAULT/wiki/$1.md"
 }
 note a 0 2020-01-01 medium 'Retry limit is 3.'
 note b 1 2020-06-01 medium 'CRLF claim.'
@@ -235,6 +236,47 @@ printf '%s\n' '{"note":"wiki/mx/m1.md","kind":"dead-link","target":"_COMMUNITY_D
 record; rc=$?
 check "record/stores-split-and-removed" "$([[ $rc -eq 0 ]] && node -e 'const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).filter(x=>x.note==="wiki/mx/m1.md");
   process.exit(r.length===2&&r.some(x=>x.verdict==="split"&&x.replacements.length===2)&&r.some(x=>x.verdict==="removed")?0:1)' "$FIND"; echo $?)" "rc=$rc out: [$(cat "$TMPROOT/r.txt")]"
+
+# --- 7e. notes code cannot check are held, never worked (INNOV-523) ---------
+# `held.by: person` = no machine could check the source; `held.by: fix` = the
+# source needs a repair first. Neither spends a --max slot. CRLF fixtures.
+VAULT="$TMPROOT/held"; FIND="$VAULT/logs/verify-findings.json"
+mkdir -p "$VAULT/wiki/kds" "$VAULT/code" "$VAULT/graphify/gone-repo"
+echo x >"$VAULT/code/x.ts"
+hnote() { # hnote <name> <last_verified> <confidence> <source line or empty>
+  printf -- "---\r\nid: $1\r\ntags: [x, y]\r\nlast_verified: $2\r\nconfidence: $3\r\n${4:+$4\r\n}---\r\n# $1\r\n" >"$VAULT/wiki/$1.md"
+}
+hnote url 2020-01-01 medium 'source: https://example.com/a'
+hnote prose 2020-01-02 medium 'source: decided in a meeting'
+hnote kds/lowurl 2099-01-01 low 'source: https://example.com/b'
+hnote noclone 2020-01-03 medium 'source: gone-repo/a.ts'
+hnote broken 2020-01-04 medium 'source: code/x.ts; code/y.ts'
+hnote ok 2020-02-01 medium 'source: code/x.ts'
+hnote oklow 2099-01-01 low 'source: code/x.ts'
+# held <note> → "<by>|<subtype>|<reason>", or NONE
+held() {
+  node -e 'const [f,n]=process.argv.slice(1);
+    const x=require("fs").readFileSync(f,"utf8").split("\n").filter(Boolean).map(JSON.parse).find(x=>x.note===n);
+    process.stdout.write(x&&x.held?[x.held.by,x.held.subtype,x.held.reason||""].join("|"):"NONE")' "$TMPROOT/q.txt" "$1"
+}
+worked() { node -e 'process.stdout.write(require("fs").readFileSync(process.argv[1],"utf8").split("\n").filter(Boolean).map(JSON.parse).filter(x=>!x.held&&!x.carried).map(x=>x.note).join())' "$TMPROOT/q.txt"; }
+scan; queue --max 2
+check "held/max-goes-to-checkable" "$([[ "$(worked)" == 'wiki/broken.md,wiki/ok.md' ]]; echo $?)" "worked [$(worked)]; the oldest notes are uncheckable and must not take a slot"
+queue
+check "held/url-person" "$([[ "$(held wiki/url.md)" == 'person|anchor-unverifiable|' ]]; echo $?)" "got [$(held wiki/url.md)]"
+check "held/prose-person" "$([[ "$(held wiki/prose.md)" == 'person|anchor-missing|' ]]; echo $?)" "got [$(held wiki/prose.md)]"
+check "held/low-confidence-person" "$([[ "$(held wiki/kds/lowurl.md)" == 'person|anchor-unverifiable|' ]]; echo $?)" "got [$(held wiki/kds/lowurl.md)]"
+check "held/no-checkout-fix" "$([[ "$(held wiki/noclone.md)" == 'fix|anchor-unverifiable|no-checkout' ]]; echo $?)" "got [$(held wiki/noclone.md)]"
+check "held/one-good-anchor-is-work" "$([[ "$(held wiki/broken.md)" == NONE ]]; echo $?)" "got [$(held wiki/broken.md)]"
+check "held/control-checkable-low-is-work" "$([[ "$(worked)" == *wiki/oklow.md* ]]; echo $?)" "worked [$(worked)]"
+queue --path wiki/kds
+check "held/path-filters" "$([[ "$(held wiki/kds/lowurl.md)" == person* && "$(held wiki/url.md)" == NONE ]]; echo $?)" "q: [$(cat "$TMPROOT/q.txt")]"
+# A repo missing on THIS machine must not erase the verdict a teammate recorded.
+printf '%s\n' '{"note":"wiki/noclone.md","kind":"claim","verdict":"cannot-tell","subtype":"side-claim","reason":"judged where the repo is cloned"}' >"$TMPROOT/v.jsonl"
+record; : >"$TMPROOT/v.jsonl"; record
+check "held/record-kept" "$([[ "$(field wiki/noclone.md 'r.subtype')" == side-claim ]]; echo $?)" "got [$(field wiki/noclone.md 'JSON.stringify(r)')]"
+queue
+check "held/never-carried" "$([[ "$(qcount carried wiki/noclone.md)" == 0 && "$(held wiki/noclone.md)" == fix* ]]; echo $?)" "q: [$(cat "$TMPROOT/q.txt")]"
 
 # --- 8. the file is on the save path ------------------------------------------
 check "saveinclude/logs" "$(grep -qx 'logs/' "$REPO_ROOT/brain/templates/saveinclude"; echo $?)" "logs/ missing from brain/templates/saveinclude"
