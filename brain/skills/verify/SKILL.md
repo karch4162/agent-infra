@@ -63,7 +63,7 @@ node "${CLAUDE_PLUGIN_ROOT}/bin/verify-findings.mjs" queue "$F" --max "$MAX" "${
 - `by: "person"`: no machine could check the source. It is prose or absent (`anchor-missing`), a PR or URL (`anchor-unverifiable`), or declared `source_untracked` (`anchor-untracked`). Freshness reports these as `stale-uncheckable`, on a 180-day clock or the note's own `recheck_days:`. Point the user at `/brain:verify --confirm`.
 - `by: "fix"`: the source needs a repair, and `reason` says which: `broken` or `wrong-repo` → `/brain:tidy`; `no-checkout` → clone the repo; `rev` → `git fetch` it; `unknown` → add a `repos.json` entry or re-anchor; `gitignored` → re-anchor to the tracked file. A person cannot confirm these either: the code can be read once the source resolves.
 
-No work items left → report "judgment queue empty" (with the carried count), close the session (step 7), stop.
+With `--confirm`, go to [the confirm flow](#--confirm-a-person-re-confirms-what-code-cannot-check) now, whether or not work items are left; it stops only when no `by: "person"` item is listed. Without it, no work items left → report "judgment queue empty" (with the carried count and the two held counts), close the session (step 7), stop.
 
 ### 2. Find the code each claim is checked against
 
@@ -172,7 +172,7 @@ Run it once the PR is open, or on any early exit (empty queue, no approval, a re
 
 For the `held` / `by: "person"` notes only. Run steps 0 and 1 (and step 3's open-PR check on the listed notes), then:
 
-1. **Show one table** of those notes, oldest first, honouring `--path`: note, subtype, `last_verified`, the `source:` as written, and the claim in one line, read from the note. Do not add your own view on whether it still holds. For an `anchor-missing` note with no `source:` line at all, say that `/brain:tidy` can offer a real anchor when the body names a file, and that a real anchor beats a confirmation.
+1. No such notes → say so, close the session (step 7), stop. Otherwise **show one table** of those notes, oldest first, honouring `--path`: note, subtype, `last_verified`, the `source:` as written, and the claim in one line, read from the note. Do not add your own view on whether it still holds. For an `anchor-missing` note with no `source:` line at all, say that `/brain:tidy` can offer a real anchor when the body names a file, and that a real anchor beats a confirmation.
 2. **Ask for one reply covering the batch**, with an answer for each note: *still true*, *no longer true* (superseded or falsified, with a one-line reason), or *unsure*. "1-6 and 9 still true, 7 falsified: we dropped that vendor, the rest unsure" is a complete reply, and so is "all still true" said about this table. A note the reply does not cover is *unsure*. Ask for the person's GitHub handle if the session does not show it.
    **A general go-ahead never covers this step.** "Just verify them", an approval of the step 5 plan, or an instruction given before the table was shown is not an answer. If nobody is there to answer (a scheduled, dispatched or unattended run), list the notes and stop: never answer for them, and never pass on another agent's answer.
 3. **Apply the answers**, one JSON line per note. The script works out for itself whether each note qualifies, and one bad line refuses the whole batch:

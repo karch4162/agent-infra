@@ -120,6 +120,8 @@ check "no-people-list/handle-accepted" "$([[ $rc -eq 0 && "$(sum)" != "$BEFORE" 
 # --- 4. the skill says when the exception applies -----------------------------
 SKILL="$(tr -d '\r' <"$REPO_ROOT/brain/skills/verify/SKILL.md")"
 check "skill/confirm-mode" "$([[ "$SKILL" == *'--confirm'* && "$SKILL" == *'confirm-notes.mjs'* && "$SKILL" == *'never covers'* ]]; echo $?)" "verify/SKILL.md must document --confirm and that a general go-ahead never covers it"
+# Held notes are not work items, so the empty-queue stop must not end a --confirm run.
+check "skill/confirm-survives-empty-queue" "$(grep 'no work items left' <<<"$SKILL" | grep -q 'With `--confirm`.*whether or not work items are left'; echo $?)" "step 1's empty-queue stop must exempt --confirm"
 
 echo
 echo "$PASSED passed, $FAILED failed"
