@@ -101,7 +101,8 @@ information only: the run stays `done_held` and nothing merges because of it.
   the control folder lists, a worker slot is free, and neither `STOP` nor the budget pause is on.
   Until its repo's tick collects it, it takes a worker slot, and no tick on the machine starts a worker or a closeout
   (they share the local database). That tick runs `npm run db:start`, spawns first,
-  and walks the next PR only if nothing started.
+  and walks the next PR only if nothing started. If `db:start` fails, the machine stays held: one notice, and every
+  tick retries it. Delete the `runs/walk-…` folder to stop waiting. A repo without that script has nothing to restore.
 - The walker always runs as an Orca worker, whatever `WAVE_RUNTIME` says, in a new worktree at the PR's head.
   With Orca unreachable nothing starts: one notice per head, and every tick tries again.
 - A walker that is blocked, ends without a report, or runs past 2 hours (it is stopped first) counts as

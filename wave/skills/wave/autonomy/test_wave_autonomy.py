@@ -900,9 +900,11 @@ class TickWalksHeldPrs(unittest.TestCase):
 
     def fake_run(self, args, **kw):   # walk.sh's DRY_RUN prompt and db:start are all that runs here
         self.calls.append(args)
-        if args == "npm run db:start":
+        if args == "npm run db:start --if-present":
             p = self.wave / "runs" / f"walk-1-{self.prs[1]['headRefOid'][:7]}" / "status.json"
             self.at_restore.append(json.loads(p.read_text(encoding="utf-8"))["state"])
+            if self.db_rc == "hang":
+                raise subprocess.TimeoutExpired(args, kw["timeout"])
             return subprocess.CompletedProcess(args, self.db_rc, "", "")
         self.assertEqual(args[0], "bash")
         return subprocess.CompletedProcess(args, 0, "WALK PROMPT\n" + kw["input"], "")
@@ -980,11 +982,27 @@ class TickWalksHeldPrs(unittest.TestCase):
         self.assertEqual(self.held_md(), "")
         self.assertEqual(self.at_restore, ["running"])   # once, and before anything else is let back in
 
-    def test_a_database_that_does_not_come_back_is_noticed(self):
+    def test_a_database_that_does_not_come_back_keeps_the_machine_until_it_does(self):
         self.tick()
         self.finish("OK: /admin/users")
         self.db_rc = 1
-        self.assertIn("db:start failed", self.tick().report["notices"][0])
+        t = self.tick()
+        self.assertIn("db:start failed", t.report["notices"][0])
+        self.assertTrue(t.walker_running())           # no worker or closeout gets in
+        self.mail.clear()                             # the report is kept, not read a second time
+        self.db_rc = "hang"
+        t = self.tick()
+        self.assertEqual((t.report["notices"], t.walker_running(), self.comments), ([], True, []))
+        self.db_rc = 0
+        self.assertFalse(self.tick().walker_running())
+        self.assertIn("OK: /admin/users", self.comments[0][1])
+
+    def test_a_gh_timeout_does_not_abort_the_tick(self):
+        with mock.patch.object(self.at, "_sh", side_effect=subprocess.TimeoutExpired("gh", 180)):
+            self.tick()
+        self.assertEqual(self.started, [])
+        self.tick()                                   # and the walk is only put off
+        self.assertEqual(len(self.started), 1)
 
     def test_a_new_head_is_walked_again(self):
         self.tick()

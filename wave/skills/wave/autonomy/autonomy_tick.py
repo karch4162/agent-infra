@@ -493,7 +493,8 @@ class Tick:
     def _walk_step(self, step) -> None:
         try:
             step()
-        except (OSError, ValueError, KeyError, TypeError, AttributeError, WorkerError) as e:
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, WorkerError,
+                subprocess.TimeoutExpired) as e:
             self.ev("-", "walk_error", error=f"{step.__name__}: {e}"[:300])  # advisory: never fails the tick
 
     def _coordinator(self, run: str = ""):
@@ -526,37 +527,45 @@ class Tick:
                 continue
             if st.get("state") in LIVE:
                 cl = self._coordinator(st["run"])
-                if not st.get("dispatch"):   # the tick died inside the launch: its Run knows what started
-                    listed = cl.oj("orchestration", "worker-list", "--run", st["run"])
-                    st["dispatch"] = next((w.get("dispatchId") for w in listed.get("workers") or []), None)
-                d = st["dispatch"]
-                # show before the mail: a dispatch seen settled here has already sent its worker_done
-                show = cl.oj("orchestration", "worker-show", "--dispatch", d) if d else {}
-                # inbox, not check: only the session that made a Run may check it, and this tick may be
-                # another one. It also consumes nothing, so a tick killed here loses no report.
-                got = d and cl.walker_report(cl.oj("orchestration", "inbox", "--terminal", f"run:{st['run']}",
-                                                   "--limit", "100", "--full").get("messages") or [], d)
-                st["path"] = (show.get("workspace") or "").partition("::")[2] or st.get("path")
-                st["workspace"] = show.get("workspace") or st.get("workspace")
-                if not got:
-                    live = (str(show.get("liveness") or "").split() or ["live"])[0] in ("live", "unverifiable")
-                    # an unreadable Orca is not a finished walker: wait a day for it to come back
-                    late = time.time() - float(st["started_at"]) > (WALK_CAP_S if show or (not d and "workers" in listed) else 86400)
-                    if show.get("stage") != "settled" and live and not late:
-                        continue
-                    if d and show.get("stage") != "settled" and not self.stop_walker(st["run"], d):
-                        # not proven stopped: it may still hold the database, so it keeps the machine
-                        if not st.get("stop_noticed"):
-                            self.notice(f"{path.parent.name}: walker {d} could not be stopped; no worker starts until it "
-                                        f"is. Stop it in Orca, or delete runs/{path.parent.name} if it is gone")
-                            st["stop_noticed"] = _now()
-                            _write(path, st)
-                        continue
-                    got = "blocked", "BLOCKED - the walker " + ("did not finish in time" if late else "ended without a report")
+                if not st.get("result"):   # else its report is in and only the restore below is owed
+                    if not st.get("dispatch"):   # the tick died inside the launch: its Run knows what started
+                        listed = cl.oj("orchestration", "worker-list", "--run", st["run"])
+                        st["dispatch"] = next((w.get("dispatchId") for w in listed.get("workers") or []), None)
+                    d = st["dispatch"]
+                    # show before the mail: a dispatch seen settled here has already sent its worker_done
+                    show = cl.oj("orchestration", "worker-show", "--dispatch", d) if d else {}
+                    # inbox, not check: only the session that made a Run may check it, and this tick may be
+                    # another one. It also consumes nothing, so a tick killed here loses no report.
+                    got = d and cl.walker_report(cl.oj("orchestration", "inbox", "--terminal", f"run:{st['run']}",
+                                                       "--limit", "100", "--full").get("messages") or [], d)
+                    st["path"] = (show.get("workspace") or "").partition("::")[2] or st.get("path")
+                    st["workspace"] = show.get("workspace") or st.get("workspace")
+                    if not got:
+                        live = (str(show.get("liveness") or "").split() or ["live"])[0] in ("live", "unverifiable")
+                        # an unreadable Orca is not a finished walker: wait a day for it to come back
+                        late = time.time() - float(st["started_at"]) > (WALK_CAP_S if show or (not d and "workers" in listed) else 86400)
+                        if show.get("stage") != "settled" and live and not late:
+                            continue
+                        if d and show.get("stage") != "settled" and not self.stop_walker(st["run"], d):
+                            # not proven stopped: it may still hold the database, so it keeps the machine
+                            if not st.get("stop_noticed"):
+                                self.notice(f"{path.parent.name}: walker {d} could not be stopped; no worker starts until it "
+                                            f"is. Stop it in Orca, or delete runs/{path.parent.name} if it is gone")
+                                st["stop_noticed"] = _now()
+                                _write(path, st)
+                            continue
+                        got = "blocked", "BLOCKED - the walker " + ("did not finish in time" if late else "ended without a report")
+                    st.update(result=got[0], summary=got[1])
+                    _write(path, st)
                 # restored first: "exited" is what lets any repo's workers and closeout back in
                 if not cl.restore_db():
-                    self.notice(f"{path.parent.name}: npm run db:start failed after the walk; check the local database")
-                st.update(state="exited", result=got[0], summary=got[1])
+                    if not st.get("restore_noticed"):
+                        self.notice(f"{path.parent.name}: npm run db:start failed after the walk; no worker starts on this "
+                                    f"machine until it works. Every tick retries it; delete runs/{path.parent.name} to stop waiting")
+                        st["restore_noticed"] = _now()
+                        _write(path, st)
+                    continue
+                st["state"] = "exited"
                 _write(path, st)
                 self.walk_collected = True
             if st.get("state") == "exited":

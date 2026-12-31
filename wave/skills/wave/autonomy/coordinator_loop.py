@@ -514,7 +514,10 @@ def walker_report(messages, dispatch):
     return (payload(done[0]).get('outcome') or 'failed', done[0].get('body') or '') if done else None
 
 def restore_db():   # a walker resets the shared database; bring it back for the main checkout
-    return subprocess.run('npm run db:start', shell=True, cwd=MAIN, capture_output=True).returncode == 0
+    try:   # no pipes: after a timeout, a grandchild holding one would keep run() waiting anyway
+        return subprocess.run('npm run db:start --if-present', shell=True, cwd=MAIN, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600).returncode == 0
+    except subprocess.TimeoutExpired: return False
 
 def run_walker(name, checklist, place, where):
     """One walker, waited on for its own worker_done. Returns (outcome, summary); a walker that
